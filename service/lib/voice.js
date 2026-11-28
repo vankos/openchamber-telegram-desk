@@ -1,0 +1,330 @@
+'use strict';
+
+const { spawn } = require('node:child_process');
+
+const { discoverAppBases } = require('./cc');
+const { redactString } = require('./log');
+
+const PCM_FORMAT = 'audio/pcm;rate=16000;bits=16';
+const PCM_RATE = 16_000;
+const PCM_BYTES_PER_SECOND = PCM_RATE * 2;
+const MAX_PCM_SECONDS = 10 * 60;
+const DEFAULT_MAX_VOICE_BYTES = 20 * 1024 * 1024;
+const CHUNK_BYTES = 64 * 1024;
+const STATUS_TIMEOUT_MS = 5_000;
+const FINAL_TIMEOUT_MS = 120_000;
+
+class VoiceError extends Error {
+  constructor(message, code = 'VOICE_FAILED') {
+    super(redactString(message));
+    this.name = 'VoiceError';
+    this.code = code;
+  }
+}
+
+const trim = (value) => String(value ?? '').trim();
+
+const modelProgress = (status) => {
+  const models = Array.isArray(status?.models) ? status.models : [];
+  const model = models.find((entry) => entry?.id === status?.activeModel);
+  const progress = Number(model?.downloadProgress);
+  return Number.isFinite(progress) ? Math.max(0, Math.min(100, Math.round(progress))) : null;
+};
+
+const unavailable = (status) => {
+  if (status?.reasonCode === 'model_download_in_progress') {
+    const progress = modelProgress(status);
+    return new VoiceError(
+      `The local dictation model is still downloading${progress === null ? '' : ` (${progress}%)`}. Try again when it finishes.`,
+      'VOICE_MODEL_DOWNLOADING',
+    );
+  }
+  if (status?.reasonCode === 'model_download_failed') {
+    return new VoiceError('The local dictation model could not be downloaded. Retry it in OpenChamber Settings → Voice.', 'VOICE_MODEL_FAILED');
+  }
+  if (status?.reasonCode === 'models_missing') {
+    return new VoiceError('No local dictation model is installed. Install one in OpenChamber Settings → Voice.', 'VOICE_MODEL_MISSING');
+  }
+  return new VoiceError('Local dictation is not available in OpenChamber.', 'VOICE_STT_UNAVAILABLE');
+};
+
+const wireError = (message) => {
+  const reasonCode = message?.reasonCode;
+  if (reasonCode === 'model_download_in_progress' || reasonCode === 'model_download_failed' || reasonCode === 'models_missing') {
+    return unavailable({ reasonCode });
+  }
+  if (reasonCode === 'model_corrupt') {
+    return new VoiceError('The local dictation model is corrupt. Download it again in OpenChamber Settings → Voice.', 'VOICE_MODEL_CORRUPT');
+  }
+  return new VoiceError('Could not transcribe the voice note.', 'VOICE_STT_FAILED');
+};
+
+const ffmpegMissing = () => new VoiceError(
+  'Voice notes need ffmpeg on the machine running OpenChamber.',
+  'VOICE_FFMPEG_MISSING',
+);
+
+/**
+ * Decode an OGG/Opus voice note to the PCM16 mono 16 kHz stream the dictation
+ * socket expects. ffmpeg reads stdin and writes stdout; nothing is written to
+ * disk and no shell is involved.
+ */
+const decodeWithFfmpeg = (audio, {
+  bin = 'ffmpeg',
+  maxPcmBytes = PCM_BYTES_PER_SECOND * MAX_PCM_SECONDS,
+  spawnImpl = spawn,
+} = {}) => new Promise((resolve, reject) => {
+  let child;
+  let settled = false;
+  const finish = (error, value) => {
+    if (settled) return;
+    settled = true;
+    if (error) {
+      try { child?.kill?.(); } catch { /* already gone */ }
+      reject(error);
+      return;
+    }
+    resolve(value);
+  };
+  try {
+    child = spawnImpl(bin, [
+      '-hide_banner',
+      '-loglevel', 'error',
+      '-i', 'pipe:0',
+      '-f', 's16le',
+      '-acodec', 'pcm_s16le',
+      '-ac', '1',
+      '-ar', String(PCM_RATE),
+      'pipe:1',
+    ], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+  } catch (error) {
+    finish(error?.code === 'ENOENT'
+      ? ffmpegMissing()
+      : new VoiceError('Could not start ffmpeg to decode the voice note.', 'VOICE_DECODE_FAILED'));
+    return;
+  }
+  const chunks = [];
+  let total = 0;
+  child.on?.('error', (error) => {
+    finish(error?.code === 'ENOENT'
+      ? ffmpegMissing()
+      : new VoiceError('Could not run ffmpeg to decode the voice note.', 'VOICE_DECODE_FAILED'));
+  });
+  child.stdout?.on('data', (chunk) => {
+    total += chunk.length;
+    if (total > maxPcmBytes) {
+      finish(new VoiceError('That voice note is too long to transcribe.', 'VOICE_TOO_LONG'));
+      return;
+    }
+    chunks.push(chunk);
+  });
+  child.on?.('close', (code) => {
+    if (settled) return;
+    if (code === 0) finish(null, Buffer.concat(chunks));
+    else finish(new VoiceError('Could not decode the voice note.', 'VOICE_DECODE_FAILED'));
+  });
+  child.stdin?.on?.('error', () => {});
+  try {
+    child.stdin?.end?.(audio);
+  } catch {
+    finish(new VoiceError('Could not decode the voice note.', 'VOICE_DECODE_FAILED'));
+  }
+});
+
+const createVoiceTranscriber = ({
+  telegram = null,
+  env = process.env,
+  fetchImpl = globalThis.fetch,
+  WebSocketImpl = globalThis.WebSocket,
+  spawnImpl = spawn,
+  logger = null,
+  clock = Date.now,
+  appBase = null,
+  ffmpegPath = null,
+  decodeAudio = null,
+  maxVoiceBytes = DEFAULT_MAX_VOICE_BYTES,
+  chunkBytes = CHUNK_BYTES,
+  finalTimeoutMs = FINAL_TIMEOUT_MS,
+  statusTimeoutMs = STATUS_TIMEOUT_MS,
+} = {}) => {
+  const configuredBase = trim(appBase);
+  let discovered = null;
+  const base = () => {
+    if (configuredBase) return configuredBase;
+    if (discovered === null) discovered = discoverAppBases({ env });
+    return discovered[0] ?? null;
+  };
+
+  const status = async () => {
+    const origin = base();
+    if (!origin) {
+      throw new VoiceError('OpenChamber address is not known, so local dictation cannot be reached.', 'VOICE_STT_UNAVAILABLE');
+    }
+    let response;
+    try {
+      response = await fetchImpl(`${origin}/api/dictation/status?provider=local`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(statusTimeoutMs),
+      });
+    } catch {
+      throw new VoiceError('OpenChamber did not answer the dictation status request.', 'VOICE_STT_UNAVAILABLE');
+    }
+    if (!response.ok) {
+      throw new VoiceError(`OpenChamber dictation answered HTTP ${response.status}.`, 'VOICE_STT_UNAVAILABLE');
+    }
+    try {
+      return await response.json();
+    } catch {
+      throw new VoiceError('OpenChamber returned an unreadable dictation status.', 'VOICE_STT_UNAVAILABLE');
+    }
+  };
+
+  const transcribePcm = (pcm, { origin, localModel = null } = {}) => new Promise((resolve, reject) => {
+    if (typeof WebSocketImpl !== 'function') {
+      reject(new VoiceError('This OpenChamber runtime cannot reach local dictation.', 'VOICE_STT_UNAVAILABLE'));
+      return;
+    }
+    const url = new URL('/api/dictation/ws', origin);
+    url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:';
+    const dictationId = `dic_${clock().toString(16)}${Math.random().toString(36).slice(2, 8)}`;
+    const options = { provider: 'local', correct: false };
+    if (localModel) options.localModel = localModel;
+
+    let socket = null;
+    let timer = null;
+    let started = false;
+    let settled = false;
+    const settle = (error, text) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      try { socket?.close?.(1000, 'done'); } catch { /* already closed */ }
+      if (error) reject(error);
+      else resolve(text);
+    };
+    try {
+      socket = new WebSocketImpl(url.toString());
+    } catch {
+      settle(new VoiceError('Could not connect to OpenChamber dictation.', 'VOICE_STT_UNAVAILABLE'));
+      return;
+    }
+    timer = setTimeout(() => {
+      settle(new VoiceError('Timed out waiting for the transcription.', 'VOICE_TIMEOUT'));
+    }, finalTimeoutMs);
+    socket.addEventListener('open', () => {
+      try {
+        socket.send(JSON.stringify({ type: 'start', dictationId, format: PCM_FORMAT, options }));
+      } catch {
+        settle(new VoiceError('Could not start OpenChamber dictation.', 'VOICE_STT_UNAVAILABLE'));
+      }
+    });
+    socket.addEventListener('message', (event) => {
+      let message;
+      try {
+        message = JSON.parse(String(event?.data));
+      } catch {
+        return;
+      }
+      if (!message || (message.dictationId && message.dictationId !== dictationId)) return;
+      if (message.type === 'ack') {
+        if (message.ackSeq === -1 && !started) {
+          started = true;
+          try {
+            let seq = 0;
+            for (let offset = 0; offset < pcm.length; offset += chunkBytes) {
+              const chunk = pcm.subarray(offset, Math.min(offset + chunkBytes, pcm.length));
+              socket.send(JSON.stringify({
+                type: 'chunk',
+                dictationId,
+                seq,
+                audio: chunk.toString('base64'),
+              }));
+              seq += 1;
+            }
+            socket.send(JSON.stringify({ type: 'finish', dictationId, finalSeq: seq - 1 }));
+          } catch {
+            settle(new VoiceError('OpenChamber dictation connection failed.', 'VOICE_STT_UNAVAILABLE'));
+          }
+        }
+        return;
+      }
+      if (message.type === 'final') {
+        settle(null, String(message.text ?? ''));
+        return;
+      }
+      if (message.type === 'error') {
+        settle(wireError(message));
+      }
+    });
+    socket.addEventListener('error', () => {
+      settle(new VoiceError('OpenChamber dictation connection failed.', 'VOICE_STT_UNAVAILABLE'));
+    });
+    socket.addEventListener('close', () => {
+      settle(new VoiceError('OpenChamber dictation closed before the transcript arrived.', 'VOICE_STT_UNAVAILABLE'));
+    });
+  });
+
+  const transcribe = async ({ voice } = {}) => {
+    if (!telegram || typeof telegram.getFile !== 'function' || typeof telegram.downloadFile !== 'function') {
+      throw new VoiceError('Voice notes are not configured.', 'VOICE_UNAVAILABLE');
+    }
+    const dictation = await status();
+    if (dictation?.available !== true) throw unavailable(dictation);
+
+    const fileId = trim(voice?.file_id);
+    if (!fileId) throw new VoiceError('The voice note has no file.', 'VOICE_BAD_FILE');
+    const declaredSize = Number(voice?.file_size);
+    if (Number.isFinite(declaredSize) && declaredSize > maxVoiceBytes) {
+      throw new VoiceError('That voice note is too large to transcribe.', 'VOICE_TOO_LARGE');
+    }
+
+    let file;
+    try {
+      file = await telegram.getFile(fileId);
+    } catch {
+      throw new VoiceError('Could not read the voice note from Telegram.', 'VOICE_TELEGRAM_FAILED');
+    }
+    const filePath = trim(file?.file_path);
+    if (!filePath) throw new VoiceError('Telegram returned no file path for the voice note.', 'VOICE_TELEGRAM_FAILED');
+
+    let audio;
+    try {
+      audio = await telegram.downloadFile(filePath, { maxBytes: maxVoiceBytes });
+    } catch (error) {
+      if (error?.code === 'TOO_LARGE') {
+        throw new VoiceError('That voice note is too large to transcribe.', 'VOICE_TOO_LARGE');
+      }
+      throw new VoiceError('Could not download the voice note from Telegram.', 'VOICE_TELEGRAM_FAILED');
+    }
+
+    const decode = decodeAudio ?? decodeWithFfmpeg;
+    const pcm = await decode(audio, {
+      bin: ffmpegPath || env.FFMPEG_PATH || 'ffmpeg',
+      maxPcmBytes: PCM_BYTES_PER_SECOND * MAX_PCM_SECONDS,
+      spawnImpl,
+    });
+    if (!pcm?.length) throw new VoiceError('The voice note is empty.', 'VOICE_EMPTY_AUDIO');
+
+    const text = await transcribePcm(pcm, {
+      origin: base(),
+      localModel: trim(dictation.activeModel) || null,
+    });
+    const clean = String(text ?? '').trim();
+    if (!clean) throw new VoiceError('No speech was recognized in that voice note.', 'VOICE_NO_SPEECH');
+    logger?.debug?.('Voice note transcribed', { bytes: pcm.length, chars: clean.length });
+    return clean;
+  };
+
+  return {
+    status,
+    transcribe,
+  };
+};
+
+module.exports = {
+  VoiceError,
+  createVoiceTranscriber,
+  decodeWithFfmpeg,
+  DEFAULT_MAX_VOICE_BYTES,
+  PCM_FORMAT,
+};

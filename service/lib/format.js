@@ -460,6 +460,36 @@ const formatNoTarget = () => ({
   plain: 'Reply to a bot message that belongs to a session, or use /send <session> <text>.',
 });
 
+const formatVoiceNoLead = () => {
+  const html = [
+    '🎤 <b>No Telegram lead</b>',
+    'Choose a lead in the Telegram Desk panel, then send the voice note again.',
+  ].join('\n');
+  return { text: html, plain: htmlToPlain(html) };
+};
+
+const formatVoiceEmpty = () => ({
+  text: '🎤 No speech was recognized in that voice note.',
+  plain: 'No speech was recognized in that voice note.',
+});
+
+const formatVoiceUnavailable = (message) => {
+  const html = clipHtmlSafe([
+    '🎤 <b>Voice note not sent</b>',
+    escapeHtml(message || 'Local dictation is not available.'),
+    '<i>You can type the message instead.</i>',
+  ].join('\n'));
+  return { text: html, plain: htmlToPlain(html) };
+};
+
+const formatVoiceSent = ({ title, text }) => {
+  const html = clipHtmlSafe([
+    `🎤 Transcribed: “${escapeHtml(clip(text, 300))}”`,
+    `✅ Sent to <b>${escapeHtml(sessionTitle(title))}</b>.`,
+  ].join('\n'));
+  return { text: html, plain: htmlToPlain(html) };
+};
+
 const formatTestMessage = ({ now = Date.now() } = {}) => {
   const html = [
     '✅ <b>Telegram Desk test</b>',
@@ -518,6 +548,10 @@ module.exports = {
   formatLeadTargetOnly,
   formatReplySent,
   formatNoTarget,
+  formatVoiceNoLead,
+  formatVoiceEmpty,
+  formatVoiceUnavailable,
+  formatVoiceSent,
   formatTestMessage,
   formatInvalidCommand,
   formatError,

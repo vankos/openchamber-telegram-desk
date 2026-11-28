@@ -195,6 +195,51 @@ const createTelegramClient = ({
         ...(showAlert ? { show_alert: true } : {}),
       }, { timeoutMs: 10_000 });
     },
+    async getFile(fileId) {
+      return call('getFile', { file_id: String(fileId ?? '') });
+    },
+    /**
+     * Download a file Telegram already described with getFile. The bot token is
+     * part of the URL; it must never reach an error message or a log.
+     */
+    async downloadFile(filePath, { maxBytes = 20 * 1024 * 1024 } = {}) {
+      if (!botToken) throw new TelegramError('Bot token is not configured', { method: 'downloadFile', code: 'NO_TOKEN' });
+      const clean = String(filePath ?? '').trim().replace(/^\/+/, '');
+      if (!clean || clean.includes('..') || clean.includes('\\') || clean.includes('\0')) {
+        throw new TelegramError('Telegram returned an invalid file path', { method: 'downloadFile', code: 'BAD_PATH' });
+      }
+      let response;
+      try {
+        response = await fetchImpl(`${base}/file/bot${botToken}/${clean}`, {
+          method: 'GET',
+          signal: AbortSignal.timeout(30_000),
+        });
+      } catch {
+        // A network failure is transient; the URL with the token is not repeated.
+        throw new TelegramError('downloadFile: network error', { method: 'downloadFile', transient: true });
+      }
+      if (!response.ok) {
+        throw new TelegramError(`downloadFile: HTTP ${response.status}`, {
+          method: 'downloadFile',
+          code: response.status,
+          transient: response.status === 429 || response.status >= 500,
+        });
+      }
+      const declared = Number(response.headers.get('content-length'));
+      if (Number.isFinite(declared) && declared > maxBytes) {
+        throw new TelegramError('downloadFile: file is too large', { method: 'downloadFile', code: 'TOO_LARGE' });
+      }
+      let buffer;
+      try {
+        buffer = Buffer.from(await response.arrayBuffer());
+      } catch {
+        throw new TelegramError('downloadFile: could not read the file', { method: 'downloadFile', transient: true });
+      }
+      if (buffer.length > maxBytes) {
+        throw new TelegramError('downloadFile: file is too large', { method: 'downloadFile', code: 'TOO_LARGE' });
+      }
+      return buffer;
+    },
     async sendChatAction({ chatId, action = 'typing' }) {
       return call('sendChatAction', { chat_id: chatId, action }, { timeoutMs: 10_000 });
     },

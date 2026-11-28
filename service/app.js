@@ -11,6 +11,7 @@ const { createOpenCodeClient } = require('./lib/opencode');
 const { createChamberControlClient } = require('./lib/cc');
 const { createChamberMenu } = require('./lib/menu');
 const { createTelegramClient } = require('./lib/telegram');
+const { createVoiceTranscriber } = require('./lib/voice');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
 const { probeLeadPresence } = require('./lib/lead-validation');
@@ -78,6 +79,7 @@ const createDeskService = ({
   telegramOverride = null,
   ccOverride = null,
   menuOverride = null,
+  voiceOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
   const insecure = env.TELEGRAM_DESK_ALLOW_INSECURE === '1';
@@ -104,6 +106,13 @@ const createDeskService = ({
     clock,
   });
   const cc = ccOverride ?? createChamberControlClient({
+    env,
+    fetchImpl,
+    logger: log,
+    clock,
+  });
+  const voice = voiceOverride ?? createVoiceTranscriber({
+    telegram,
     env,
     fetchImpl,
     logger: log,
@@ -177,6 +186,7 @@ const createDeskService = ({
     sessionEvents,
     answerEngine,
     menu,
+    transcribeVoice: typeof voice?.transcribe === 'function' ? (args) => voice.transcribe(args) : null,
     logger: log,
     getSettings: () => settings,
     clock,
@@ -592,7 +602,9 @@ const createDeskService = ({
 
   const handleMessageUpdate = async (message) => {
     if (!message?.chat || !message.from || message.from.is_bot) return;
-    if (typeof message.text !== 'string' || !message.text.trim()) return;
+    const text = typeof message.text === 'string' ? message.text : '';
+    const voice = message.voice && typeof message.voice === 'object' ? message.voice : null;
+    if (!text.trim() && !voice) return;
     const repliedFrom = message.reply_to_message?.from;
     const isOurBot = Boolean(repliedFrom?.is_bot) && (
       !botInfo
@@ -604,27 +616,33 @@ const createDeskService = ({
     // The prompt table is keyed by chat, so re-check the allowlist here: a chat that
     // was paired when the prompt was created may have been removed since.
     const allowed = commands.isAllowed({ userId: message.from.id, chatId: message.chat.id });
-    if (replyTo && menu && allowed && !String(message.text).trim().startsWith('/')) {
+    if (replyTo && text.trim() && menu && allowed && !text.trim().startsWith('/')) {
       const handled = await menu.handleText({
         chatId: message.chat.id,
         userId: message.from.id,
         messageId: replyTo,
-        text: message.text,
+        text,
       });
       if (handled) {
         await store.flush();
         return;
       }
     }
-    const result = await commands.handleMessage({
-      chatId: message.chat.id,
-      userId: message.from.id,
-      text: message.text,
-      isPrivate: message.chat.type === 'private',
-      chatType: message.chat.type,
-      replyToMessageId: replyTo,
-      botUsername: botInfo?.username ?? null,
-    });
+    const result = voice && !text.trim()
+      ? await commands.handleVoice({
+        chatId: message.chat.id,
+        userId: message.from.id,
+        voice,
+      })
+      : await commands.handleMessage({
+        chatId: message.chat.id,
+        userId: message.from.id,
+        text,
+        isPrivate: message.chat.type === 'private',
+        chatType: message.chat.type,
+        replyToMessageId: replyTo,
+        botUsername: botInfo?.username ?? null,
+      });
     if (!result) return;
     if (result.quiet) return;
     try {

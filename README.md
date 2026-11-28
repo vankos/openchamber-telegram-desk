@@ -3,13 +3,15 @@
 Two-way Telegram control for OpenCode sessions. Questions and permission requests arrive as
 Telegram cards with buttons; the answer goes back to the session that asked. A small command
 surface covers `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, and replying to
-any bot message sends the text to its session. Pick one **Telegram lead** session and only
-that session can reach Telegram. `/cc` opens an inline **Chamber Control** menu for its
-inbox, queue, crew, watchdog, ledger, search, away mode and policy.
+any bot message sends the text to its session. Plain text goes to the bound lead, and a
+Telegram voice note is transcribed locally and sent to the lead the same way. Pick one
+**Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
+**Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
+policy.
 
 Status: v1.4.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 173 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 188 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -39,6 +41,11 @@ requested.
   Telegram, or `off`.
 - **Reply routing.** Reply to any bot message and the text goes to the session it belongs
   to. Replying to an open question card answers its text field instead.
+- **Voice notes.** Send a voice note in an allowed chat; Telegram Desk downloads it, decodes
+  it with ffmpeg and transcribes it with OpenChamber's **local** dictation model, then sends
+  the transcript to the bound lead and acknowledges with a short preview. No audio is stored
+  and no external speech service is used. Missing ffmpeg, a missing or still-downloading
+  model, silence and timeouts produce a clear reply instead of a crash.
 - **Session cleanup.** A session deleted in OpenChamber disappears from `/sessions`
   immediately, including non-lead sessions while a lead is set or delivery is paused. Its
   open question and permission cards close with a note, queued cards are dropped, and an
@@ -63,6 +70,10 @@ requested.
 - An OpenCode server managed by that OpenChamber instance.
 - Optional: **Chamber Control** installed and approved for the `/cc` menu. Without it, `/cc`
   explains that the menu is unavailable and all other commands still work.
+- For voice notes: a local dictation model installed in **OpenChamber Settings → Voice**
+  (`/api/dictation/status` must answer `available: true`) and **ffmpeg** on the `PATH` of the
+  machine running OpenChamber (or set `FFMPEG_PATH`). Voice notes stay local; no speech key
+  is needed.
 - A Telegram bot from [@BotFather](https://t.me/BotFather).
 - The extension is installed on the **server** that runs OpenChamber. VS Code does not load
   OpenChamber extensions. Mobile clients can open the panel and use the bot, but they do
@@ -109,6 +120,7 @@ secret and do not sync or commit it.
 | `/new <task>` | Start a new session with `sessions.start` and send the task; blocked when a lead is set |
 | `/send <session> <text>` | Send a message with `sessions.send`; `/send <text>` sends to the lead |
 | Plain text (no command, not a reply) | Send it to the Telegram lead with `sessions.send`; without a lead, the same short no-target hint as before |
+| Voice note | Transcribe it with OpenChamber local dictation and send the transcript to the Telegram lead; clear fallbacks when local dictation or ffmpeg is unavailable |
 | `/stop [session]` | Stop the running turn with `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
 | `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, pulse, ledger, find, away, policy) |
@@ -145,8 +157,8 @@ Telegram lead**. The service checks that the session exists and is top-level bef
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,
   forms, permissions or queued messages;
 - `/status`, `/sessions`, `/send`, `/stop` and `/digest` target the lead; `/new` explains
-  that the task should be sent to the lead; plain text that is not a command or a reply goes
-  to the lead too;
+  that the task should be sent to the lead; plain text that is not a command or a reply and
+  transcribed voice notes go to the lead too;
 - `/cc` and its buttons still work because they are user-initiated; they never create
   session-event cards and never bypass lead-only event delivery;
 - a reply to any bot message goes to the lead; cards from other sessions close as stale and
@@ -166,6 +178,29 @@ absence alone never clears the lead. Otherwise, only a complete, non-empty activ
 without the lead plus a host 404 clears it as deleted. Empty, capped or failed lists and an
 unavailable OpenCode or host keep the binding. The binding is re-checked before clearing, so
 a lead chosen in the panel while the probe was running wins.
+
+## Voice notes
+
+A voice note in an allowed chat is transcribed on the OpenChamber machine and sent to the
+Telegram lead. The path stays local:
+
+1. `getFile` and download the OGG/Opus into memory (20 MB cap; nothing is written to disk).
+2. `ffmpeg` decodes it from stdin to PCM16 mono 16 kHz on stdout.
+3. The PCM is streamed to OpenChamber's `/api/dictation/ws` with the local provider and the
+   model named by `/api/dictation/status?provider=local`.
+4. The final transcript goes through `sessions.send` to the lead; the bot replies
+   `🎤 Transcribed: “…” / ✅ Sent to …`.
+
+The status gate runs before the download, so a model that is still downloading produces a
+short reply (`still downloading (N%)`) and no Telegram file is fetched. A missing model says
+to install one in **Settings → Voice**; a failed download, a missing ffmpeg, a decode error,
+silence and a timeout each get their own clear reply. Nothing is sent to the lead and the
+process never crashes. Without a lead the bot asks to choose one first.
+
+Voice notes and their transcripts are not stored. The audio buffer lives only for the
+request. The dictation status request and WebSocket are loopback calls; no external speech
+service is used. `FFMPEG_PATH` overrides the ffmpeg binary, and the WebSocket client is the
+runtime's global one (Node 22+); an older runtime gets a clear unavailable reply.
 
 ## Chamber Control menu
 

@@ -22,6 +22,10 @@ const {
   formatLeadTargetOnly,
   formatReplySent,
   formatNoTarget,
+  formatVoiceNoLead,
+  formatVoiceEmpty,
+  formatVoiceUnavailable,
+  formatVoiceSent,
   formatInvalidCommand,
   formatError,
 } = require('./format');
@@ -91,6 +95,7 @@ const createCommands = ({
   sessionEvents,
   answerEngine,
   menu = null,
+  transcribeVoice = null,
   logger,
   getSettings = () => ({}),
   clock = Date.now,
@@ -257,10 +262,14 @@ const createCommands = ({
 
   const reply = (formatted) => ({ text: formatted.text, plain: formatted.plain });
 
+  const deliver = async (sessionId, text, reason = 'Closed because a message arrived from Telegram.') => {
+    await host.sessions.send(sessionId, text);
+    store.watchSession(sessionId);
+    await sessionEvents.closeFormsForSession(sessionId, reason);
+  };
+
   const sendToSession = async (session, text) => {
-    await host.sessions.send(session.id, text);
-    store.watchSession(session.id);
-    await sessionEvents.closeFormsForSession(session.id, 'Closed because a message arrived from Telegram.');
+    await deliver(session.id, text);
     return reply(formatSendSuccess(session.title ?? session.id));
   };
 
@@ -347,6 +356,31 @@ const createCommands = ({
       logger?.warn('Could not send a reply to a session', { code: error?.code, status: error?.status });
       return reply(formatError(safeError(error).message ?? 'Could not reach OpenChamber.'));
     }
+  };
+
+  const handleVoice = async ({ chatId, userId, voice }) => {
+    if (!isAllowed({ userId, chatId })) return null;
+    if (!withinChatRate(chatId)) return null;
+    const lead = leadSession();
+    if (!lead.sessionId) return reply(formatVoiceNoLead());
+    if (typeof transcribeVoice !== 'function') {
+      return reply(formatVoiceUnavailable('Voice notes are not configured in this Telegram Desk build.'));
+    }
+    let transcript;
+    try {
+      transcript = String(await transcribeVoice({ voice, chatId }) ?? '').trim();
+    } catch (error) {
+      logger?.warn('Voice transcription failed', { code: error?.code, status: error?.status });
+      return reply(formatVoiceUnavailable(error?.message || 'Could not transcribe the voice note.'));
+    }
+    if (!transcript) return reply(formatVoiceEmpty());
+    try {
+      await deliver(lead.sessionId, transcript, 'Closed because a voice note arrived from Telegram.');
+    } catch (error) {
+      logger?.warn('sessions.send failed for a voice note', { code: error?.code, status: error?.status });
+      return reply(formatError(safeError(error).message ?? 'Could not send to OpenChamber.'));
+    }
+    return reply(formatVoiceSent({ title: lead.title, text: transcript }));
   };
 
   const handleCommand = async ({ chatId, userId, command, args, rest, messageId }) => {
@@ -556,6 +590,7 @@ const createCommands = ({
   return {
     handleMessage,
     handleReply,
+    handleVoice,
     handleCommand,
     listSessions,
     resolveSession,

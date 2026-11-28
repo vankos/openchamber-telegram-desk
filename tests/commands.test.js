@@ -13,8 +13,9 @@ const { createAnswerEngine } = require('../service/lib/answers');
 const { createCommands } = require('../service/lib/commands');
 const { createFormState } = require('../service/lib/forms');
 const { silentLogger } = require('../service/lib/log');
+const { VoiceError } = require('../service/lib/voice');
 
-const makeHarness = async () => {
+const makeHarness = async ({ transcribeVoice = null } = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-commands-'));
   let now = 2_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -57,7 +58,7 @@ const makeHarness = async () => {
   });
   const answerEngine = createAnswerEngine({ store, host, telegram, logger: silentLogger, clock: () => now });
   const commands = createCommands({
-    store, host, opencode, sessionEvents, answerEngine, logger: silentLogger, getSettings: () => settings, clock: () => now,
+    store, host, opencode, sessionEvents, answerEngine, transcribeVoice, logger: silentLogger, getSettings: () => settings, clock: () => now,
   });
   return { dir, store, settings, sent, hostCalls, host, opencode, outbox, sessionEvents, answerEngine, commands, advance: (ms) => { now += ms; } };
 };
@@ -324,6 +325,75 @@ test('plain text goes to the bound lead and keeps the hint when there is none', 
   });
   assert.match(hint.text, /Reply to a bot message/);
   assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, before);
+});
+
+test('a voice note is transcribed and sent to the lead', async () => {
+  const transcribed = [];
+  const h = await makeHarness({
+    transcribeVoice: async ({ voice }) => {
+      transcribed.push(voice);
+      return '  take the screenshots  ';
+    },
+  });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+
+  const result = await h.commands.handleVoice({
+    chatId: 100,
+    userId: 100,
+    voice: { file_id: 'voice_file_1', duration: 4, file_size: 1024 },
+  });
+  assert.match(result.text, /Transcribed/);
+  assert.match(result.text, /take the screenshots/);
+  assert.match(result.text, /Build release/);
+  assert.equal(transcribed[0].file_id, 'voice_file_1');
+  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_2', 'take the screenshots']);
+});
+
+test('a voice note with the dictation model still downloading gets a clear reply and sends nothing', async () => {
+  const h = await makeHarness({
+    transcribeVoice: async () => {
+      throw new VoiceError(
+        'The local dictation model is still downloading (12%). Try again when it finishes.',
+        'VOICE_MODEL_DOWNLOADING',
+      );
+    },
+  });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+
+  const result = await h.commands.handleVoice({
+    chatId: 100,
+    userId: 100,
+    voice: { file_id: 'voice_file_1' },
+  });
+  assert.match(result.text, /Voice note not sent/);
+  assert.match(result.text, /still downloading/);
+  assert.match(result.text, /12%/);
+  assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
+});
+
+test('a voice note without a lead is refused before transcription', async () => {
+  let calls = 0;
+  const h = await makeHarness({
+    transcribeVoice: async () => {
+      calls += 1;
+      return 'unused';
+    },
+  });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+
+  const result = await h.commands.handleVoice({
+    chatId: 100,
+    userId: 100,
+    voice: { file_id: 'voice_file_1' },
+  });
+  assert.match(result.text, /No Telegram lead/);
+  assert.equal(calls, 0);
+  assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
 });
 
 test('a lead scopes /status, /sessions, /send and /stop', async () => {

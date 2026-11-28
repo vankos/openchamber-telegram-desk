@@ -355,6 +355,31 @@ CC client discovers the app origin (`TELEGRAM_DESK_APP_URL`, `OPENCHAMBER_APP_UR
 `runtime.json` and calls `127.0.0.1:<port>` with its bearer. The token is never stored or
 logged. Requests use a 6-second `AbortController` timeout.
 
+### 4.6 Voice notes
+
+```
+message.voice ── getFile ── download OGG/Opus (20 MB, memory only)
+        │
+        ▼
+ffmpeg pipe:0 ── PCM16 mono 16 kHz ── /api/dictation/ws (local provider)
+        │
+        ▼
+final transcript ── lead gate ── sessions.send ── ack with a short preview
+```
+
+The service checks `/api/dictation/status?provider=local` before fetching the file. An
+unavailable status is mapped to a user-facing reason (`model_download_in_progress` with its
+percentage, `models_missing`, `model_download_failed`, or a generic STT unavailable) and the
+voice note is not downloaded. The WebSocket protocol is the same one the OpenChamber web
+client uses: `start` with `audio/pcm;rate=16000;bits=16` and the active local model, numbered
+base64 PCM chunks, then `finish`; the final message carries the text. The socket uses no
+Origin header (Node's global WebSocket), which the local passwordless route accepts.
+
+`ffmpeg` is required because Telegram voice is OGG/Opus and the socket only accepts PCM16.
+It reads stdin, writes stdout, never touches disk, and is overridable with `FFMPEG_PATH`.
+The voice note is not persisted. `handleVoice` in the command layer applies the allowlist,
+rate limit and lead gate; a failure is a normal reply, never a thrown update handler.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -403,6 +428,7 @@ logged. Requests use a 6-second `AbortController` timeout.
 | `/stop [session]` | Resolve; `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending requests, and events since the last digest |
 | `/cc` | Inline Chamber Control menu; user-initiated, allowed with a lead, no session event cards |
+| Voice note | Local STT (status gate → ffmpeg → dictation WebSocket) → `sessions.send` to the lead; a clear reply on any failure |
 | `/help` | Command list |
 | Reply to a bot message | Answer an open form field, or send text to the mapped session; with a lead, text goes to the lead |
 

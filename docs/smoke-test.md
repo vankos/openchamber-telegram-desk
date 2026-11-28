@@ -146,6 +146,15 @@ If the agent opens an answerable page:
 - With a lead set, send a plain message that is not a command and not a reply — expected:
   “Sent to …” and the lead receives it. With no lead, the same message gets the “Reply to a
   bot message …” hint and nothing is sent.
+- Check `GET /api/dictation/status?provider=local` first: voice needs `available: true`.
+  With a lead set, send a voice note saying “Hello, this is a voice note test” — expected:
+  “🎤 Transcribed: …” with that text and the lead receives it. Without a lead, expected:
+  “No Telegram lead” and no transcription.
+- With the local model still downloading (or removed in **Settings → Voice**), send a voice
+  note — expected: “still downloading (N%)” or “No local dictation model is installed”, no
+  transcript in the lead, and the bot keeps working. Reinstall the model afterward.
+- On a machine without ffmpeg, a voice note — expected: “Voice notes need ffmpeg …”; no
+  crash and no message to the lead.
 - `/digest` — expected: busy/waiting/idle counts, pending answers and recent turns.
 - `/unpair` in a paired private chat — expected: removed from paired chats; if the settings
   allowlist still contains the ID, the response says it is still allowed.

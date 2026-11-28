@@ -126,6 +126,51 @@ test('answerCallbackQuery sends the query id and a short text', async () => {
   assert.equal(body.text, 'Not allowed');
 });
 
+test('getFile and downloadFile fetch a voice note with the bot token in the URL', async () => {
+  const bytes = new Uint8Array([1, 2, 3, 4]);
+  const { client, calls } = makeClient(async (url) => {
+    if (url.includes('/getFile')) {
+      return jsonResponse({ ok: true, result: { file_id: 'voice_1', file_path: 'voice/file_1.oga' } });
+    }
+    return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } });
+  });
+
+  const file = await client.getFile('voice_1');
+  assert.equal(file.file_path, 'voice/file_1.oga');
+  assert.equal(JSON.parse(calls[0].options.body).file_id, 'voice_1');
+
+  const buffer = await client.downloadFile(file.file_path);
+  assert.deepEqual([...buffer], [1, 2, 3, 4]);
+  assert.match(calls[1].url, /\/file\/bot123456:[^/]+\/voice\/file_1\.oga$/);
+});
+
+test('downloadFile refuses an oversized voice note and never leaks the token', async () => {
+  const { client } = makeClient(async () => new Response(new Uint8Array(16), {
+    status: 200,
+    headers: { 'content-length': '16' },
+  }));
+  await assert.rejects(
+    () => client.downloadFile('voice/big.oga', { maxBytes: 8 }),
+    (error) => {
+      assert.equal(error.code, 'TOO_LARGE');
+      assert.ok(!error.message.includes(TOKEN));
+      return true;
+    },
+  );
+
+  const { client: failing } = makeClient(async () => {
+    throw new Error('network down');
+  });
+  await assert.rejects(
+    () => failing.downloadFile('voice/file_1.oga'),
+    (error) => {
+      assert.equal(error.transient, true);
+      assert.ok(!error.message.includes(TOKEN));
+      return true;
+    },
+  );
+});
+
 test('editMessageText treats not-modified as a no-op', async () => {
   let count = 0;
   const { client } = makeClient(async () => {
