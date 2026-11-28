@@ -17,6 +17,13 @@ test('round-trips a permission callback with an action', () => {
   assert.deepEqual(parseCallback(value), { kind: 'p', ref: 'ab12cd34ef', action: 'a' });
 });
 
+test('round-trips a menu callback and keeps it short', () => {
+  const value = encodeCallback('m', 'ab12cd34ef');
+  assert.equal(value, 'td1:m:ab12cd34ef');
+  assert.deepEqual(parseCallback(value), { kind: 'm', ref: 'ab12cd34ef', action: null });
+  assert.ok(callbackFits(value));
+});
+
 test('rejects unknown kinds and malformed refs', () => {
   assert.throws(() => encodeCallback('z', 'ab12cd34ef'));
   assert.throws(() => encodeCallback('q', 'short'));

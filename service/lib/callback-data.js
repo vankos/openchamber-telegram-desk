@@ -2,7 +2,7 @@
 
 const CALLBACK_PREFIX = 'td1';
 const CALLBACK_LIMIT = 64;
-const CALLBACK_KINDS = new Set(['q', 's', 'x', 'p', 'r']);
+const CALLBACK_KINDS = new Set(['q', 's', 'x', 'p', 'r', 'm']);
 const CALLBACK_ACTIONS = new Set(['a', 'd', 't', 'f']);
 
 /**
@@ -20,7 +20,7 @@ const encodeCallback = (kind, ref, action = null) => {
 
 const parseCallback = (value) => {
   if (typeof value !== 'string' || Buffer.byteLength(value, 'utf8') > CALLBACK_LIMIT) return null;
-  const match = /^td1:([qspxr]):([a-z0-9]{6,16})(?::([ad])?)?$/.exec(value);
+  const match = /^td1:([qspxrm]):([a-z0-9]{6,16})(?::([adtf])?)?$/.exec(value);
   if (!match) return null;
   const [, kind, ref, action] = match;
   if (action && !CALLBACK_ACTIONS.has(action)) return null;

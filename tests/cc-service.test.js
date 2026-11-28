@@ -1,0 +1,287 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs/promises');
+const os = require('node:os');
+const path = require('node:path');
+
+const { createDeskService } = require('../service/app');
+const { createLogger } = require('../service/lib/log');
+const { parseCallback } = require('../service/lib/callback-data');
+
+const TOKEN = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi';
+const SERVICE_TOKEN = 'service-token-for-tests';
+const CC_SECRET = 'cc-runtime-token-never-shown';
+
+const settle = (ms = 20) => new Promise((resolve) => setTimeout(resolve, ms));
+
+const makeCc = () => {
+  const calls = [];
+  const items = [{
+    id: 'inbox_1',
+    status: 'open',
+    kind: 'permission',
+    title: 'bash',
+    action: 'bash',
+    resources: ['npm test'],
+    message: 'Run?',
+    sessionId: 'ses_1',
+    sessionTitle: 'Fix parser',
+  }];
+  return {
+    token: CC_SECRET,
+    appBases: [],
+    calls,
+    async status() {
+      return {
+        ok: true,
+        version: '0.1.0',
+        inbox: { open: 1 },
+        queue: { paused: false, active: 0, queued: 0, waitingApproval: 0 },
+        crew: { workers: 0 },
+        pulse: { open: 0 },
+        policy: 0,
+        away: { away: false },
+      };
+    },
+    async inbox({ all = false } = {}) {
+      return { items: all ? items : items.filter((item) => item.status === 'open') };
+    },
+    async answerInbox(id, answer) {
+      calls.push(['answerInbox', id, answer]);
+      return { ok: true };
+    },
+    async snoozeInbox(id) {
+      calls.push(['snoozeInbox', id]);
+      return { ok: true };
+    },
+    async tasks() {
+      return { tasks: [], queue: { paused: false, maxActive: 2, active: 0, queued: 0, waitingApproval: 0, done: 0, failed: 0 } };
+    },
+    async workers() {
+      return { workers: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } };
+    },
+    async pulse() {
+      return { alerts: [] };
+    },
+    async ledger() {
+      return { items: [] };
+    },
+    async away() {
+      return { away: { away: false, open: 1, questions: 0, permissions: 1, alerts: 0 } };
+    },
+    async policy() {
+      return { rules: [] };
+    },
+    async search() {
+      return { sessions: [] };
+    },
+  };
+};
+
+const createHarness = async (dataDir) => {
+  const logs = [];
+  const stream = { write: (line) => logs.push(line) };
+  const logger = createLogger({ stream, clock: () => 1_000 });
+  const sent = [];
+  const edits = [];
+  const callbackAnswers = [];
+  const commands = [];
+  const cc = makeCc();
+  const telegram = {
+    token: TOKEN,
+    setToken() {},
+    async getMe() { return { id: 1, username: 'desk_bot' }; },
+    async setMyCommands(values) { commands.push(values); return true; },
+    async sendMessage(payload) { sent.push(payload); return { message_id: 500 + sent.length }; },
+    async editMessageText(payload) { edits.push(payload); return true; },
+    async editMessageReplyMarkup() { return true; },
+    async answerCallbackQuery(payload) { callbackAnswers.push(payload); return true; },
+    async getUpdates() { return []; },
+  };
+  const host = {
+    available: true,
+    async readSettings() {
+      return { 'bot-token': TOKEN, allowlist: '100', notify: 'active' };
+    },
+    async needsConfiguration() { return { saved: true }; },
+    sessions: {
+      async start(...args) { return { sessionId: 'ses_new', directory: '/repo' }; },
+      async send(...args) { return { sent: true }; },
+      async stop(...args) { return { stopped: true }; },
+      async status(...args) { return { status: 'idle' }; },
+      async answerForm(...args) { return { answered: true }; },
+      async answerPermission(...args) { return { answered: true }; },
+    },
+  };
+  const opencode = {
+    available: true,
+    async listSessions() {
+      return [{ id: 'ses_lead', title: 'Lead project', parentId: null, directory: '/repo', updatedAt: 900 }];
+    },
+    async listActiveSessionIds() { return new Set(); },
+    async findArchivedSession() { return null; },
+  };
+  const service = createDeskService({
+    env: {
+      OPENCHAMBER_SERVICE_PORT: '0',
+      OPENCHAMBER_SERVICE_TOKEN: SERVICE_TOKEN,
+      OPENCHAMBER_SERVICE_DATA_DIR: dataDir,
+      TELEGRAM_DESK_APP_URL: '',
+      OPENCHAMBER_APP_URL: '',
+      OPENCHAMBER_AGENT_TOOL_URL: '',
+    },
+    logger,
+    clock: () => 1_000,
+    startLoops: false,
+    hostOverride: host,
+    opencodeOverride: opencode,
+    telegramOverride: telegram,
+    ccOverride: cc,
+  });
+  const { port } = await service.start();
+  await service.refreshSettings({ force: true });
+  await settle();
+  service.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead project' });
+  return { service, port, sent, edits, callbackAnswers, commands, cc, logs, telegram, host };
+};
+
+const messageUpdate = (id, text, chatId = 100, userId = 100) => ({
+  update_id: id,
+  message: {
+    message_id: 900 + id,
+    chat: { id: chatId, type: 'private' },
+    from: { id: userId, is_bot: false },
+    text,
+  },
+});
+
+const callbackUpdate = (id, data, chatId = 100, messageId = 501) => ({
+  update_id: id,
+  callback_query: {
+    id: `cb-${id}`,
+    from: { id: chatId, is_bot: false },
+    data,
+    message: { message_id: messageId, chat: { id: chatId, type: 'private' } },
+  },
+});
+
+test('/cc opens the menu for an allowlisted chat while a lead is set and sends no session events', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-service-'));
+  const h = await createHarness(dir);
+  try {
+    const beforeEvents = h.service.store.state.stats.events;
+    await h.service.handleTelegramUpdate(messageUpdate(1, '/cc'));
+    assert.equal(h.sent.length, 1);
+    assert.match(h.sent[0].text, /Chamber Control/);
+    assert.ok(h.sent[0].keyboard.length > 0);
+    assert.equal(h.service.store.leadSession().sessionId, 'ses_lead');
+    assert.equal(h.service.outbox.size, 0);
+    assert.equal(h.service.store.state.stats.events, beforeEvents);
+    assert.equal(h.service.store.state.recentEvents.length, 0);
+
+    const now = h.sent[0].keyboard.flat().find((button) => button.text.includes('Now'));
+    const parsed = parseCallback(now.callback_data);
+    assert.equal(parsed.kind, 'm');
+    await h.service.handleTelegramUpdate(callbackUpdate(2, now.callback_data, 100, h.sent[0].message_id ?? 501));
+    assert.equal(h.edits.length, 1);
+    assert.match(h.edits[0].text, /Now/);
+    assert.equal(h.service.store.leadSession().sessionId, 'ses_lead');
+    assert.equal(h.service.outbox.size, 0);
+    assert.equal(h.service.store.state.stats.events, beforeEvents);
+    assert.equal(h.service.store.state.recentEvents.length, 0);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('/cc is ignored for a chat outside the allowlist and its callbacks are refused', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-deny-'));
+  const h = await createHarness(dir);
+  try {
+    await h.service.handleTelegramUpdate(messageUpdate(1, '/cc', 999, 999));
+    assert.equal(h.sent.length, 0);
+    const before = h.edits.length;
+    const forged = 'td1:m:abcdefghij';
+    await h.service.handleTelegramUpdate(callbackUpdate(2, forged, 999, 501));
+    assert.equal(h.edits.length, before);
+    assert.match(h.callbackAnswers.at(-1).text, /Not allowed/);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('/cc is in the bot command list and the help text', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-help-'));
+  const h = await createHarness(dir);
+  try {
+    const list = h.commands.at(-1) ?? [];
+    assert.ok(list.some((item) => item.command === 'cc'));
+    await h.service.handleTelegramUpdate(messageUpdate(1, '/help'));
+    assert.match(h.sent.at(-1).text, /\/cc/);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('the CC runtime token never reaches state, messages or logs', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-secret-'));
+  const h = await createHarness(dir);
+  try {
+    await h.service.handleTelegramUpdate(messageUpdate(1, '/cc'));
+    const now = h.sent[0].keyboard.flat().find((button) => button.text.includes('Now'));
+    await h.service.handleTelegramUpdate(callbackUpdate(2, now.callback_data, 100, h.sent[0].message_id ?? 501));
+    await h.service.store.flush();
+    const state = await fs.readFile(path.join(dir, 'state.json'), 'utf8');
+    assert.ok(!state.includes(CC_SECRET));
+    assert.ok(!JSON.stringify(h.sent).includes(CC_SECRET));
+    assert.ok(!JSON.stringify(h.edits).includes(CC_SECRET));
+    assert.ok(!JSON.stringify(h.logs).includes(CC_SECRET));
+    assert.ok(!state.includes(SERVICE_TOKEN));
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a non-lead session event stays gated after menu use', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-gate-'));
+  const h = await createHarness(dir);
+  try {
+    await h.service.handleTelegramUpdate(messageUpdate(1, '/cc'));
+    assert.equal(h.sent.length, 1);
+    const before = h.sent.length;
+    const question = {
+      v: 1,
+      requestId: 'req_other',
+      event: {
+        id: 'evt_other',
+        type: 'question-asked',
+        at: 2_000,
+        session: { id: 'ses_other', parentId: null },
+        project: { directory: '/repo' },
+        linked: [],
+        question: { kind: 'form', id: 'frm_other' },
+      },
+      content: {
+        type: 'question-asked',
+        sessionTitle: 'Other session',
+        ask: { kind: 'form', id: 'frm_other', title: 'Pick', fields: [] },
+      },
+    };
+    const result = await h.service.sessionEvents.handle(question);
+    await settle();
+    await h.service.outbox.drain();
+    assert.equal(result.ok, true);
+    assert.equal(result.ignored, true);
+    assert.equal(h.sent.length, before);
+    assert.equal(h.service.outbox.size, 0);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

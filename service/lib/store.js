@@ -24,6 +24,8 @@ const defaultState = () => ({
   sessionRegistry: {},
   watchedSessions: {},
   lastSessionLists: {},
+  menuRefs: {},
+  menuPrompts: {},
   leadSessionId: null,
   leadSessionTitle: null,
   leadSetAt: null,
@@ -111,7 +113,7 @@ class Store {
     state.pairedIds = state.pairedIds.filter((id) => Number.isSafeInteger(id) && id !== 0);
     if (!Number.isSafeInteger(state.primaryChatId) || state.primaryChatId === 0) state.primaryChatId = null;
     for (const key of ['messages', 'refs', 'forms', 'permissions', 'processedCallbacks', 'seenEvents', 'seenUpdates',
-      'sessionRegistry', 'watchedSessions', 'pairAttempts', 'lastDigestAt', 'lastSessionLists']) {
+      'sessionRegistry', 'watchedSessions', 'pairAttempts', 'lastDigestAt', 'lastSessionLists', 'menuRefs', 'menuPrompts']) {
       state[key] = mapValues(state[key]);
     }
     if (typeof state.leadSessionId === 'string') {
@@ -190,6 +192,26 @@ class Store {
     pruneByAge(state.sessionRegistry, (v) => v?.updatedAt ?? 0, now - 30 * DAY);
     pruneByAge(state.watchedSessions, (v) => v ?? 0, now - 2 * DAY);
     pruneByAge(state.lastDigestAt, (v) => v ?? 0, now - 180 * DAY, 20);
+    for (const [ref, entry] of Object.entries(state.menuRefs)) {
+      if (!entry || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) delete state.menuRefs[ref];
+    }
+    const menuKeys = Object.keys(state.menuRefs);
+    if (menuKeys.length > 600) {
+      menuKeys
+        .sort((a, b) => (state.menuRefs[a]?.at ?? 0) - (state.menuRefs[b]?.at ?? 0))
+        .slice(0, menuKeys.length - 600)
+        .forEach((ref) => delete state.menuRefs[ref]);
+    }
+    for (const [key, prompt] of Object.entries(state.menuPrompts)) {
+      if (!prompt || !Number.isFinite(prompt.expiresAt) || prompt.expiresAt <= now) delete state.menuPrompts[key];
+    }
+    const promptKeys = Object.keys(state.menuPrompts);
+    if (promptKeys.length > 100) {
+      promptKeys
+        .sort((a, b) => (state.menuPrompts[a]?.at ?? 0) - (state.menuPrompts[b]?.at ?? 0))
+        .slice(0, promptKeys.length - 100)
+        .forEach((key) => delete state.menuPrompts[key]);
+    }
     for (const [key, attempts] of Object.entries(state.pairAttempts)) {
       const fresh = (Array.isArray(attempts) ? attempts : []).filter((at) => at > now - DAY);
       if (fresh.length) state.pairAttempts[key] = fresh.slice(-20);
@@ -500,6 +522,49 @@ class Store {
 
   lastDigest(chatId) {
     return this.state.lastDigestAt[String(chatId)] ?? 0;
+  }
+
+  addMenuRef(ref, data) {
+    this.state.menuRefs[ref] = { ...data, at: this.clock() };
+    this.touch();
+    return this.state.menuRefs[ref];
+  }
+
+  getMenuRef(ref) {
+    return this.state.menuRefs[ref] ?? null;
+  }
+
+  updateMenuRef(ref, patch) {
+    const entry = this.state.menuRefs[ref];
+    if (!entry) return null;
+    Object.assign(entry, patch, { updatedAt: this.clock() });
+    this.touch();
+    return entry;
+  }
+
+  deleteMenuRef(ref) {
+    delete this.state.menuRefs[ref];
+    this.touch();
+  }
+
+  menuPromptKey(chatId, messageId) {
+    return `${chatId}:${messageId}`;
+  }
+
+  addMenuPrompt(chatId, messageId, data) {
+    const key = this.menuPromptKey(chatId, messageId);
+    this.state.menuPrompts[key] = { ...data, at: this.clock() };
+    this.touch();
+    return this.state.menuPrompts[key];
+  }
+
+  getMenuPrompt(chatId, messageId) {
+    return this.state.menuPrompts[this.menuPromptKey(chatId, messageId)] ?? null;
+  }
+
+  deleteMenuPrompt(chatId, messageId) {
+    delete this.state.menuPrompts[this.menuPromptKey(chatId, messageId)];
+    this.touch();
   }
 
   bump(metric, amount = 1) {

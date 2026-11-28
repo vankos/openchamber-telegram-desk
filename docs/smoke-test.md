@@ -14,6 +14,9 @@ settings or in a local environment variable for the small script.
   service**. Do not use the API token/Connect controls.
 - `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` available locally for the connectivity script
   (optional but useful).
+- Optional for `/cc`: **Chamber Control** installed and approved on the same OpenChamber
+  server, with its service ready. The menu lists its Now, Queue, Crew, Pulse, Ledger, Find,
+  Away and Policy views. It is safe to open the read-only sections first.
 
 Quick API check:
 
@@ -144,7 +147,47 @@ If the agent opens an answerable page:
 - `/unpair` in a paired private chat — expected: removed from paired chats; if the settings
   allowlist still contains the ID, the response says it is still allowed.
 
-## 6. Authorization and isolation
+## 6. Chamber Control menu
+
+Do this after pairing and (optionally) binding a lead. The menu is user-initiated, so it must
+work while the lead is set. Use only read-only navigation for the first pass; do not press
+Cancel, Remove or Stop unless you intend to change something.
+
+1. Send `/cc`. Expected: one message titled **Chamber Control**, with a CC summary line and
+   buttons for Now, Queue, Crew, Pulse, Ledger, Find, Away, Policy, Refresh and Close.
+2. Press **Now**. Expected: the same message edits to open questions/permissions (or
+   “Nothing is waiting for you”), with Back, Refresh and Close.
+3. Open an open question. Expected: a page question offers **Answer with text** and
+   **Open OpenChamber**; a one-choice form offers option buttons; a form with several fields
+   says it must be completed in OpenChamber. Do not answer a real user question just to test.
+4. Press **Back**, then **Queue**. Expected: queue counters and tasks, with Pause/Resume.
+   If a task is waiting for approval, open it; **Approve** is shown. Do not approve a real
+   risky task.
+5. Press **Back**, then **Crew**. Expected: workers with status, load and last report; open
+   one. Expected: Pause/Resume, Report, Remove. Press **Remove** only to see the
+   confirmation; then press **Keep it**. Expected: the worker and its session are unchanged.
+6. Press **Back**, then **Pulse**. Expected: open alerts. Open one; expected: Stop, Retry,
+   Send, Snooze 15m, Resolve. Press **Stop** only to see the confirmation, then **Keep it**;
+   no turn is stopped.
+7. Press **Back**, then **Ledger**. Expected: recent events, page 1/N, Next and Search.
+   Press **Search**, reply to the menu with a word; expected: the message edits to the
+   filtered ledger. Do not send a word that matches secrets.
+8. Press **Back**, then **Find**. Press **Search**, reply with a harmless word; expected:
+   ranked session results. Press **Back**.
+9. Press **Away**; expected: away state and counts. Do not press Go away unless you want
+   policy auto-answers held. Press **Policy**; expected: a read-only rule list.
+10. Press **Refresh** in a section; expected: the same section reloads. Press **Close**;
+    expected: the message becomes “Menu closed”.
+11. With a lead set, repeat step 1 and one section. Expected: the menu works and the lead
+    binding is unchanged; no session cards appear for menu actions.
+12. Inspect `state.json` and the service log. Expected: no CC runtime token; the menu state
+    has opaque refs only. An old menu button after 30 minutes answers “expired”.
+
+If Chamber Control is absent or stopped: `/cc` must still open, show that it is unavailable,
+and its sections must show an error card with Retry, Back and Close; other commands must
+continue to work. No menu action may create or delete sessions.
+
+## 7. Authorization and isolation
 
 1. From a different Telegram account, send `/status` to the bot.
    Expected: no reply (unless that account also has a valid pairing code).
@@ -154,7 +197,7 @@ If the agent opens an answerable page:
 4. Inspect the panel. Expected: no token value is present in the DOM or network responses,
    only `configured: true` and the bot username.
 
-## 7. Restart and persistence
+## 8. Restart and persistence
 
 1. Note the panel “Recent events” and the chat allowlist.
 2. Restart the extension (disable/enable) or restart OpenChamber.
@@ -165,7 +208,7 @@ If the agent opens an answerable page:
 5. Send a command after restart. Expected: no duplicated old replies; the Telegram offset
    resumed.
 
-## 8. Failure modes
+## 9. Failure modes
 
 - **No token:** panel shows “needs token” and Settings → Integrations gets a configuration
   note. The service is still healthy (`/health` 200) but does not poll.
@@ -176,11 +219,17 @@ If the agent opens an answerable page:
   Settings → Extensions.
 - **Two pollers:** a second instance with the same token logs a 409 and backs off. Stop one.
 
-## 9. What “pass” looks like
+## 10. What “pass” looks like
 
 - A form question appears in Telegram and one button press answers the exact session.
 - A permission card offers only Allow once / Deny, and the answer reaches OpenChamber.
 - `/status`, `/sessions`, `/send`, `/stop`, `/digest` work from an allowed private chat.
+- `/cc` opens one message, every section is reachable, Back/Refresh/Close edit that message,
+  and the menu works with a lead without sending session-event cards.
+- A CC menu action reaches the installed Chamber Control service; destructive actions stop
+  at a confirmation screen; an absent/not-ready CC shows an error card and other commands
+  keep working.
+- No CC token appears in `state.json`, Telegram messages, or logs.
 - With a lead, only that session's events arrive; other sessions are ignored silently.
 - Deleting or archiving the lead pauses delivery and asks for a new lead; nothing is
   auto-selected.

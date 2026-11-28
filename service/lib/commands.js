@@ -90,6 +90,7 @@ const createCommands = ({
   opencode,
   sessionEvents,
   answerEngine,
+  menu = null,
   logger,
   getSettings = () => ({}),
   clock = Date.now,
@@ -460,6 +461,14 @@ const createCommands = ({
           logger?.warn('sessions.stop failed', { code: error?.code, status: error?.status });
           return reply(formatError(safeError(error).message ?? 'Could not stop the session.'));
         }
+      }
+      case '/cc': {
+        if (!menu || typeof menu.open !== 'function') {
+          return reply(formatError('The Chamber Control menu is not available. Install and enable Chamber Control in OpenChamber.'));
+        }
+        const opened = await menu.open({ chatId });
+        if (!opened.ok) return reply(formatError(opened.error ?? 'Could not open the Chamber Control menu.'));
+        return { quiet: true };
       }
       case '/digest': {
         const sessions = lead.sessionId

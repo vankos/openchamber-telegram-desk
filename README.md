@@ -4,11 +4,12 @@ Two-way Telegram control for OpenCode sessions. Questions and permission request
 Telegram cards with buttons; the answer goes back to the session that asked. A small command
 surface covers `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, and replying to
 any bot message sends the text to its session. Pick one **Telegram lead** session and only
-that session can reach Telegram.
+that session can reach Telegram. `/cc` opens an inline **Chamber Control** menu for its
+inbox, queue, crew, watchdog, ledger, search, away mode and policy.
 
-Status: v1.3.0. The design and the SDK constraints are in
+Status: v1.4.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md).
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 169 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -43,7 +44,14 @@ requested.
   open question and permission cards close with a note, queued cards are dropped, and an
   old reply still resolves to that session so the host's “Session not found” answer is
   shown instead of sending the text elsewhere.
-- **Commands.** `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, `/help`.
+- **Commands.** `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, `/cc`, `/help`.
+- **Chamber Control menu.** `/cc` opens one inline message with **Now**, **Queue**, **Crew**,
+  **Pulse**, **Ledger**, **Find**, **Away** and **Policy**. It edits that message for
+  navigation, has Back / Refresh / Close, and calls the installed Chamber Control service
+  through OpenChamber's local guest-service proxy (or that service's loopback runtime when
+  the proxy is not available). It degrades to an error card when Chamber Control is absent,
+  not ready, or an endpoint fails. Destructive actions (Cancel task, Remove worker, Stop
+  turn) require a confirmation view.
 - **Pairing and allowlist.** A short-lived code from the panel pairs a private chat. A
   numeric allowlist in the integration settings is the second way in.
 - **Persistence.** Message/request mappings, Telegram offset, the allowlist and the outbox
@@ -53,6 +61,8 @@ requested.
 
 - OpenChamber **2.7.0 or newer** (web, desktop, or a server with connected clients).
 - An OpenCode server managed by that OpenChamber instance.
+- Optional: **Chamber Control** installed and approved for the `/cc` menu. Without it, `/cc`
+  explains that the menu is unavailable and all other commands still work.
 - A Telegram bot from [@BotFather](https://t.me/BotFather).
 - The extension is installed on the **server** that runs OpenChamber. VS Code does not load
   OpenChamber extensions. Mobile clients can open the panel and use the bot, but they do
@@ -100,6 +110,7 @@ secret and do not sync or commit it.
 | `/send <session> <text>` | Send a message with `sessions.send`; `/send <text>` sends to the lead |
 | `/stop [session]` | Stop the running turn with `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
+| `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, pulse, ledger, find, away, policy) |
 | `/help` | The command list |
 | `/unpair` | Remove this chat from the paired list (settings allowlist can still allow it) |
 | Reply to a bot message | Send the text to that message's session, or answer an open form field; with a lead, text goes to the lead and other form cards are stale |
@@ -134,6 +145,8 @@ Telegram lead**. The service checks that the session exists and is top-level bef
   forms, permissions or queued messages;
 - `/status`, `/sessions`, `/send`, `/stop` and `/digest` target the lead; `/new` explains
   that the task should be sent to the lead;
+- `/cc` and its buttons still work because they are user-initiated; they never create
+  session-event cards and never bypass lead-only event delivery;
 - a reply to any bot message goes to the lead; cards from other sessions close as stale and
   their buttons are never answered.
 
@@ -151,6 +164,56 @@ absence alone never clears the lead. Otherwise, only a complete, non-empty activ
 without the lead plus a host 404 clears it as deleted. Empty, capped or failed lists and an
 unavailable OpenCode or host keep the binding. The binding is re-checked before clearing, so
 a lead chosen in the panel while the probe was running wins.
+
+## Chamber Control menu
+
+Install and approve the **Chamber Control** extension (the `chamber-control` service) if you
+want the `/cc` menu. Telegram Desk does not modify it and does not require it: every other
+command keeps working when it is absent.
+
+Send `/cc` in an allowed chat. The bot sends **one** message and edits it for the whole
+session; **Back**, **Refresh** and **Close** are on every section. `/cc` is user-initiated, so
+it works for allowlisted or paired chats while a **Telegram lead** is set. Menu actions never
+create session-event cards, and session-event delivery stays lead-only.
+
+| Section | What it shows | Buttons wired to Chamber Control |
+|---|---|---|
+| **Now** | Open questions and permissions | Permission **Allow once** / **Deny** (`POST /api/inbox/:id/answer`), simple form option answers (`values`), page questions as a real text reply (`{text}`), **Snooze 15m** (`/api/inbox/:id/snooze`) |
+| **Queue** | Queue counters and tasks | **Pause** / **Resume** (`/api/queue/pause`, `/resume`), **Approve** (`/api/tasks/:id/approve`), **Retry** (`/api/tasks/:id/retry`), **Cancel** with confirmation (`/api/tasks/:id/cancel`) |
+| **Crew** | Workers, status, load and last report | **Pause** / **Resume**, **Report**, **Remove** with confirmation (`DELETE /api/crew/workers/:id`). Remove is registry-only and never deletes a worker session; busy workers offer a second, explicit force-remove confirmation. |
+| **Pulse** | Watchdog alerts | **Stop** with confirmation, **Retry**, **Send** (text prompt), **Snooze 15m**, **Resolve** (`/api/pulse/action`, `/resolve`, `/snooze`) |
+| **Ledger** | Recent ledger events, 8 per page with **Next** / **Previous** | Read-only; **Search** uses a reply prompt and `/api/ledger?q=` |
+| **Find** | Ranked sessions for a query | Read-only; **Search** uses a reply prompt and `/api/search?q=` |
+| **Away** | Away state and open counts | **Go away** (`POST /api/away`), **Back** (`POST /api/away/back`) |
+| **Policy** | Rules list | Read-only, so the Telegram surface cannot change policy |
+
+Every Telegram button carries `td1:m:<opaque-ref>` (well under 64 bytes). The ref maps in
+service state to the screen and, for an action, its parameter object. Refs have a 30-minute
+TTL. An action ref is marked `started` and flushed **before** the network call, then `done`;
+a second press says “Already handled” and cannot fire the action again. Destructive actions
+open a separate confirmation screen, and only its confirm button carries the action. Text
+prompts are bound to the menu message and consumed by the next non-command reply.
+
+**CC transport.** The primary path is OpenChamber's local app proxy:
+`POST /api/guests/chamber-control/service/request` with
+`{ method, path, query?, body? }`, where `body` is a JSON string. OpenChamber attaches the
+target service's bearer itself, so the CC token is never needed, stored or logged by Telegram
+Desk. The app origin is discovered from `TELEGRAM_DESK_APP_URL`, `OPENCHAMBER_APP_URL`,
+`OPENCHAMBER_AGENT_TOOL_URL`, `OPENCHAMBER_APP_PORT`/`TELEGRAM_DESK_APP_PORT`, or
+`desktopLocalPort` in `~/.config/openchamber/settings.json`, in that order. If the proxy route
+is missing or refuses the local request, the client falls back to the runtime file the CC
+service writes for its CLI (`guest-data/chamber-control/runtime.json`, or
+`CHAMBER_CONTROL_DATA_DIR`); that token stays in memory, is sent only to `127.0.0.1`, and is
+never logged or persisted. Requests time out after six seconds.
+
+**Degradation.** The main menu reads `GET /status`; each section reads its own endpoint. If
+Chamber Control is not installed, disabled, starting or an endpoint fails, the menu shows an
+error card with **Retry**, **Back** and **Close**; the process never crashes. Actions that the
+installed version does not expose are simply not rendered. A complex form with several
+fields, free text, multiselect or `external` fields is shown read-only with its field list and
+**Open OpenChamber** (a URL button when the app address is known, otherwise a short
+instruction screen); the menu does not fabricate an answer. “Where to answer” is a local
+`127.0.0.1` URL, so it opens only on the machine running OpenChamber.
 
 ## How a question is answered
 
@@ -192,14 +255,21 @@ press does nothing else.
 - Callback queries are deduplicated, updates and event IDs are deduplicated, and terminal
   refs (permission answer, submit, dismiss) are single-use in practice because the
   underlying request closes.
+- The CC menu uses opaque refs with a 30-minute TTL. Action refs are marked started before
+  the CC request and finished after it, so a repeated press cannot fire a terminal action
+  twice. Destructive actions are behind a confirmation screen.
+- The CC token is not read on the app-proxy path. On the loopback fallback it is read from
+  CC's `runtime.json` into memory, used as a bearer to `127.0.0.1`, and never written to
+  state, messages or logs. CC response errors are redacted like other errors.
 
 ## Persistence and restarts
 
 State is `OPENCHAMBER_SERVICE_DATA_DIR/state.json`, written atomically with mode 0600. It
 contains the Telegram offset, message→session/form routes, opaque callback refs, open forms
 and permissions, the paired IDs, notification preference, the lead binding
-(`leadSessionId`, title, `setAt`, and the pause left by a removed lead), recent event
-metadata and the outbox. It contains no token and no full transcript.
+(`leadSessionId`, title, `setAt`, and the pause left by a removed lead), menu refs and prompt
+bindings, recent event metadata and the outbox. It contains no token and no full transcript.
+Menu refs and prompts are pruned when their TTL ends; an old button then answers “expired”.
 
 After a service or OpenChamber restart the offset resumes, existing buttons keep working,
 and undelivered cards are retried from the outbox. Session events are delivered by
@@ -237,6 +307,18 @@ to delete its data folder.
   private chats. Prefer private chats for questions and permissions.
 - **No attachments, voice or reactions yet.** Rich text is supported; local images and files
   are not uploaded.
+- **The CC menu depends on Chamber Control.** The installed service must expose the
+  endpoints named above. Missing endpoints hide their buttons; they never crash the menu.
+  Inbox, queue, crew and pulse lists show the first few open items and point to Chamber
+  Control for the rest (there are no list pagination endpoints). The ledger pages the newest
+  100 events because CC has no cursor. Complex forms are read-only in Telegram; page
+  questions answer through CC's real `{text}` path.
+- **Crew Remove never deletes a session.** It is registry-only. A busy worker needs the
+  explicit force-remove confirmation, which cancels its crew tasks but still keeps the
+  OpenChamber session. The menu never creates, archives or deletes a session.
+- **The app proxy is loopback and unauthenticated only when OpenChamber has no UI password.**
+  With a UI password the proxy refuses anonymous local calls and the client falls back to
+  CC's `runtime.json` loopback path. That fallback is local to the OpenChamber server.
 - **Bot messages are English in v1.**
 - **The integration “API token” field is unused** because the SDK does not expose the
   integration token to services. Use the secret **Bot token** setting.
@@ -246,7 +328,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (132 tests)
+npm test          # node:test unit + smoke tests (169 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
@@ -264,7 +346,7 @@ panel/src/main.mjs    panel source (SDK host bridge)
 panel/main.js         built classic IIFE
 service/main.js       service entry
 service/app.js        loopback HTTP server, poller, settings
-service/lib/          Telegram, host, OpenCode, store, forms, commands, outbox
+service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox
 tests/                unit and loopback smoke tests
 docs/design.md        architecture, data model, security, Mermaid flows
 docs/smoke-test.md    real-bot checklist

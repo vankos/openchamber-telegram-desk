@@ -26,6 +26,7 @@ here patches OpenChamber or OpenCode.
 | `contributes.service.provides: ["opencode"]` | Loopback `/api/session` (and other listed reads) with the service bearer | `/status`, `/sessions`, `/digest` |
 | `sessions.start` | Creates a session with `prompt`, optional `directory`/`projectId`/`title`/`model`/`agent`; returns `{ sessionId, directory }`; the session is marked `startedByExtension` | `/new` |
 | `service.keepRunning: true` | Service starts with OpenChamber and is restarted when it dies | Telegram long polling |
+| `POST /api/guests/:id/service/request` | OpenChamber's local guest-service proxy. A host service may call another approved guest's loopback service with `{ method, path, query?, body? }`; the host adds the target bearer. `body` is a JSON string. | `/cc` menu: Chamber Control reads and actions |
 | `integration.settings` with `secret: true` | Values stored by OpenChamber and readable only by the service via `readSettings()` | Bot token, allowlist, notification default |
 
 ### Available but not usable, or deliberately unused
@@ -40,6 +41,8 @@ here patches OpenChamber or OpenCode.
 | Integration auth token is not exposed to services | The bot token is a `secret` integration *setting*. The manifest still requires an auth kind, so the integration card shows a vestigial API-token field; see README for the exact setup. |
 | Session events are delivered **at most once**, with a 10 s timeout | The service persists an outbox and answers the event endpoint immediately; a lost event is not replayed by the host. The outbox survives service restarts. |
 | No arbitrary inbound network routes | The service is only reachable on its host-minted loopback port. Telegram is reached by outbound long polling. |
+| No SDK helper for cross-guest service calls | `/cc` calls the app API route directly. The app origin is not injected: it is discovered from an explicit URL env, then `desktopLocalPort` in the desktop settings file. The app proxy rejects anonymous calls when a UI password is set; the client then falls back to CC's own `runtime.json` loopback listener. |
+| Chamber Control has no single-item GET, no list pagination, and no worker-session deletion route | The menu caches the list response for the detail view, paginates the ledger locally, and labels Remove as registry-only. Complex forms stay read-only in Telegram. |
 | VS Code / mobile clients | VS Code does not load extensions. Mobile clients see an already-running server service but never spawn one. |
 
 ## 2. Architecture
@@ -61,11 +64,17 @@ Telegram Bot API  ◄──────────────┐
 │  │  HTTP: /health /status /sessions /lead /pair /test   │    │
 │  │  /session-events                                     │    │
 │  │  poller ── outbox ── command router ── form engine   │    │
-│  │  state.json in OPENCHAMBER_SERVICE_DATA_DIR          │    │
-│  └──────┬───────────────────────────────┬───────────────┘    │
-│         │ host callback /service/call   │ OpenCode loopback  │
-│         ▼                               ▼                    │
-│  sessions.send/stop/status/...     /api/session              │
+│  │  menu engine ── CC client ────────────────────────┐  │    │
+│  │  state.json in OPENCHAMBER_SERVICE_DATA_DIR       │  │    │
+│  └──────┬───────────────────────────────┬────────────┼──┘    │
+│         │ host callback /service/call   │ OpenCode   │       │
+│         ▼                               ▼            ▼       │
+│  sessions.send/stop/status/...     /api/session   app proxy  │
+│                                                   │          │
+│                                       ┌───────────┴──────┐   │
+│                                       │ Chamber Control  │   │
+│                                       │ service (guest)  │   │
+│                                       └──────────────────┘   │
 └──────────────────────────────────────────────────────────────┘
 ```
 
@@ -117,6 +126,16 @@ The panel never sees the bot token. It calls the service through the host's
   },
   "watchedSessions": { "ses_…": 0 },
   "lastSessionLists": { "chatId": ["ses_…", null] }, // /sessions indexes; null keeps a deleted slot
+  "menuRefs": {                      // /cc buttons; screen + action live here, not in callback_data
+    "ab12cd34ef": {
+      "kind": "menu", "chatId": 0, "messageId": 0, "label": "queue",
+      "screen": { "name": "queue" },
+      "action": null, "status": "pending", "expiresAt": 0, "at": 0
+    }
+  },
+  "menuPrompts": {                   // next reply to a menu message, keyed chatId:messageId
+    "chatId:messageId": { "name": "find.search", "params": {}, "back": { "name": "find" }, "expiresAt": 0 }
+  },
   "preferences": { "notifyMode": null },
   "outbox": [
     { "id": "…", "eventId": "evt_…", "chatId": 0, "text": "…", "keyboard": [], "sessionId": "ses_…", "attempts": 0, "nextAt": 0 }
@@ -138,6 +157,9 @@ the underlying request is still open. Refs are removed with their form/permissio
 - `messages` and refs are kept for 14 days; open forms and permissions for 7 days, closed
   forms for 1 day.
 - `processedCallbacks` (3 days), `seenEvents` (7 days), `seenUpdates` (1 day) are bounded.
+- `menuRefs` and `menuPrompts` expire after 30 minutes and are capped at 600 and 100
+  entries. A menu action ref is marked `started` before its network call, then `done`; a
+  later press is acknowledged as already handled and never repeats the action.
 - `recentEvents` keeps the last 40 metadata records for the panel and `/digest`.
 - `outbox` is capped at 100 items; old items are dropped with a recorded failure.
 - `session-deleted` removes the session from `sessionRegistry` and `watchedSessions` and
@@ -306,6 +328,31 @@ Offset and mappings survive. Long polling resumes where it stopped. The outbox r
 undelivered cards. There is a small at-most-once window if the process dies after Telegram
 accepted a send but before the outbox item was removed; the message may repeat.
 
+### 4.5 Chamber Control menu
+
+```
+/cc in an allowlisted chat
+        │
+        ▼
+menu engine ── GET /status through the app proxy (or CC loopback) ──► one message
+        │
+        ├─ nav button: ref -> stored screen -> edit the same message
+        ├─ action button: ref -> mark started -> CC request -> mark done -> edit
+        ├─ destructive: ref -> confirm screen -> only the confirm ref carries the action
+        ├─ text button: ref -> prompt screen -> bind chat:message -> next reply consumed
+        └─ any failure: error card (Retry / Back / Close), no process crash
+```
+
+The menu is user-initiated and therefore runs before the lead gate; it never creates a
+session event card and never changes `leadSessionId`. Menu callbacks carry only
+`td1:m:<ref>`; the screen, action parameters and absolute expiry live in `menuRefs`. The
+CC client discovers the app origin (`TELEGRAM_DESK_APP_URL`, `OPENCHAMBER_APP_URL`,
+`OPENCHAMBER_AGENT_TOOL_URL`, an app port override, or `desktopLocalPort` in
+`~/.config/openchamber/settings.json`). It posts to
+`/api/guests/chamber-control/service/request`; if that route is missing it reads CC's
+`runtime.json` and calls `127.0.0.1:<port>` with its bearer. The token is never stored or
+logged. Requests use a 6-second `AbortController` timeout.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -328,7 +375,11 @@ accepted a send but before the outbox item was removed; the message may repeat.
   labels, session titles and error messages have their own caps.
 - **Idempotency.** `callback_query.id` is recorded before its effect is acknowledged.
   Update IDs and event IDs are deduplicated. Refs are single-use where the action is
-  terminal (permission answer, submit, dismiss).
+  terminal (permission answer, submit, dismiss). Menu action refs are marked started before
+  the CC request; destructive menu actions require a confirmation screen.
+- **CC token isolation.** The app-proxy path never needs the CC token. The loopback fallback
+  reads `runtime.json` into memory, uses it only as a local bearer, and never writes it to
+  state, messages or logs. CC error bodies go through the same redaction as other errors.
 - **Rate limits.** Per-chat command and callback token buckets; per-session and global
   notification cooldowns; outbox pacing. Telegram 429 `retry_after` is honoured. OpenChamber
   also limits a service to 60 prompts an hour; `/new` and `/send` share that budget.
@@ -348,6 +399,7 @@ accepted a send but before the outbox item was removed; the message may repeat.
 | `/send <session> <text>` | Resolve by index, full ID, unique prefix or unique title; `sessions.send`; `/send <text>` targets the lead |
 | `/stop [session]` | Resolve; `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending requests, and events since the last digest |
+| `/cc` | Inline Chamber Control menu; user-initiated, allowed with a lead, no session event cards |
 | `/help` | Command list |
 | Reply to a bot message | Answer an open form field, or send text to the mapped session; with a lead, text goes to the lead |
 
@@ -391,6 +443,19 @@ session, so a reply to any part continues it; the last part carries the reply hi
   bind during the in-flight probe survives; a restart while paused sends no second notice;
   no primary chat skips the notice without failing.
 - OpenCode client: `findArchivedSession` returns an archived record that `listSessions` hides.
+- Chamber Control client: app-origin discovery order, string-body proxy envelope, loopback
+  fallback from `runtime.json`, target error mapping, unavailable/not-ready probe, no runtime
+  token in errors or logs.
+- Chamber Control menu (mocked CC client): main menu and every section render; every button
+  is a short opaque ref; permission allow once/deny; simple question option answer; page
+  question text answer; complex form read-only; queue pause/resume and approve/retry/cancel;
+  crew pause/resume/report/registry-only remove and force remove; pulse
+  stop/retry/send/snooze/resolve; ledger paging and search; find prompt; away; policy
+  read-only; TTL expiry; action ref idempotency; destructive confirmations; unavailable and
+  not-ready cards; no CC token in state, messages or logs.
+- Menu + lead integration: `/cc` opens for an allowlisted chat while a lead is set and sends
+  no session events; menu callbacks do not change the lead; a non-lead event stays gated;
+  an unauthorized chat is ignored and its forged callback is refused.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

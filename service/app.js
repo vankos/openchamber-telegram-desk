@@ -8,6 +8,8 @@ const { Store } = require('./lib/store');
 const { createLogger, safeError, silentLogger } = require('./lib/log');
 const { createHostClient } = require('./lib/host');
 const { createOpenCodeClient } = require('./lib/opencode');
+const { createChamberControlClient } = require('./lib/cc');
+const { createChamberMenu } = require('./lib/menu');
 const { createTelegramClient } = require('./lib/telegram');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
@@ -74,6 +76,8 @@ const createDeskService = ({
   hostOverride = null,
   opencodeOverride = null,
   telegramOverride = null,
+  ccOverride = null,
+  menuOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
   const insecure = env.TELEGRAM_DESK_ALLOW_INSECURE === '1';
@@ -99,6 +103,14 @@ const createDeskService = ({
     fetchImpl,
     clock,
   });
+  const cc = ccOverride ?? createChamberControlClient({
+    env,
+    fetchImpl,
+    logger: log,
+    clock,
+  });
+  const appUrl = cc.appBases?.[0]
+    ?? (env.TELEGRAM_DESK_APP_URL || env.OPENCHAMBER_APP_URL || null);
 
   let settings = normalizeSettings({});
   let settingsReadAt = 0;
@@ -149,12 +161,22 @@ const createDeskService = ({
 
   answerEngine = createAnswerEngine({ store, host, telegram, logger: log, clock });
 
+  const menu = menuOverride ?? createChamberMenu({
+    store,
+    telegram,
+    cc,
+    logger: log,
+    clock,
+    appUrl,
+  });
+
   commands = createCommands({
     store,
     host,
     opencode,
     sessionEvents,
     answerEngine,
+    menu,
     logger: log,
     getSettings: () => settings,
     clock,
@@ -209,6 +231,7 @@ const createDeskService = ({
         { command: 'send', description: 'Send a message to a session' },
         { command: 'stop', description: 'Stop a running session turn' },
         { command: 'digest', description: 'Summary since the last digest' },
+        { command: 'cc', description: 'Chamber Control menu: inbox, queue, crew, pulse' },
         { command: 'help', description: 'Commands and reply routing' },
       ]).catch((error) => log.debug('Could not set bot commands', { code: error?.code }));
       lastError = null;
@@ -328,6 +351,10 @@ const createDeskService = ({
         bySession: Object.fromEntries(pending.bySession),
       },
       events: store.state.recentEvents.slice(-20).reverse(),
+      chamberControl: {
+        available: Boolean(cc?.available),
+        lastError: cc?.lastError ?? null,
+      },
       stats: { ...store.state.stats },
     };
   };
@@ -573,6 +600,19 @@ const createDeskService = ({
       || (botInfo.username && String(repliedFrom.username).toLowerCase() === botInfo.username.toLowerCase())
     );
     const replyTo = isOurBot ? message.reply_to_message.message_id : null;
+    // A reply to a menu prompt is user input to the menu, never a session message.
+    if (replyTo && menu && !String(message.text).trim().startsWith('/')) {
+      const handled = await menu.handleText({
+        chatId: message.chat.id,
+        userId: message.from.id,
+        messageId: replyTo,
+        text: message.text,
+      });
+      if (handled) {
+        await store.flush();
+        return;
+      }
+    }
     const result = await commands.handleMessage({
       chatId: message.chat.id,
       userId: message.from.id,
@@ -583,6 +623,7 @@ const createDeskService = ({
       botUsername: botInfo?.username ?? null,
     });
     if (!result) return;
+    if (result.quiet) return;
     try {
       const sentMessage = await telegram.sendMessage({
         chatId: message.chat.id,
@@ -644,6 +685,21 @@ const createDeskService = ({
     const parsed = parseCallback(query.data);
     if (!parsed) {
       await telegram.answerCallbackQuery({ callbackQueryId: callbackId, text: 'This button is not supported.' }).catch(() => {});
+      return;
+    }
+    if (parsed.kind === 'm') {
+      if (!menu) {
+        await telegram.answerCallbackQuery({ callbackQueryId: callbackId, text: 'The menu is not available.' }).catch(() => {});
+        return;
+      }
+      const menuResult = await menu.handleCallback({
+        callbackQueryId: callbackId,
+        chatId,
+        messageId: Number.isSafeInteger(query?.message?.message_id) ? query.message.message_id : null,
+        ref: parsed.ref,
+      });
+      store.markCallback(callbackId, menuResult.expired ? 'stale' : menuResult.done ? 'duplicate' : menuResult.ok ? 'menu' : 'error');
+      await store.flush();
       return;
     }
     const payload = store.getRef(parsed.ref);
@@ -879,6 +935,8 @@ const createDeskService = ({
     sessionEvents,
     answerEngine,
     commands,
+    menu,
+    cc,
     getBotInfo: () => botInfo,
   };
 };

@@ -125,6 +125,33 @@ test('last session list is persisted per chat', async () => {
   assert.deepEqual(reloaded.lastSessionList(5), ['a', 'b', 'c']);
 });
 
+test('menu refs and prompts survive a reload and expire on prune', async () => {
+  let now = 1_000;
+  const { dir, store } = await makeStore(() => now);
+  store.addMenuRef('ab12cd34ef', {
+    kind: 'menu',
+    chatId: 100,
+    messageId: 7,
+    screen: { name: 'now' },
+    action: null,
+    expiresAt: now + 60_000,
+  });
+  store.addMenuPrompt(100, 7, { name: 'find.search', expiresAt: now + 60_000 });
+  assert.equal(store.getMenuRef('ab12cd34ef').screen.name, 'now');
+  assert.equal(store.getMenuPrompt(100, 7).name, 'find.search');
+  await store.flush();
+
+  const reloaded = new Store({ dir, clock: () => now });
+  await reloaded.load();
+  assert.equal(reloaded.getMenuRef('ab12cd34ef').chatId, 100);
+  assert.equal(reloaded.getMenuPrompt(100, 7).name, 'find.search');
+
+  now += 61_000;
+  reloaded.prune();
+  assert.equal(reloaded.getMenuRef('ab12cd34ef'), null);
+  assert.equal(reloaded.getMenuPrompt(100, 7), null);
+});
+
 test('the lead session, its title and setAt survive a reload', async () => {
   let now = 1_000;
   const { dir, store } = await makeStore(() => now);

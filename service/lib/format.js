@@ -341,6 +341,7 @@ const formatHelp = () => {
     '/send &lt;session&gt; &lt;text&gt; — send a message',
     '/stop &lt;session&gt; — stop a running turn',
     '/digest — summary since the last digest',
+    '/cc — Chamber Control menu: inbox, queue, crew, pulse',
     '/help — this list',
     '',
     '<i>Reply to any bot message to send the text to the session it belongs to.</i>',
@@ -370,7 +371,7 @@ const formatPaired = ({ chatId, botUsername }) => {
     'This chat can now receive questions, permission requests and turn notifications.',
     `Chat ID: ${code(chatId)}`,
     '',
-    '/status · /sessions · /new · /send · /stop · /digest · /help',
+    '/status · /sessions · /new · /send · /stop · /digest · /cc · /help',
   ].join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };
@@ -380,7 +381,7 @@ const formatAlreadyPaired = ({ botUsername }) => {
     '✅ This chat is already paired.',
     botUsername ? `<i>Bot: @${escapeHtml(botUsername)}</i>` : '',
     '',
-    '/status · /sessions · /new · /send · /stop · /digest · /help',
+    '/status · /sessions · /new · /send · /stop · /digest · /cc · /help',
   ].filter(Boolean).join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };
