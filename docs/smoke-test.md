@@ -160,6 +160,16 @@ If the agent opens an answerable page:
   With a lead set, send a voice note saying “Hello, this is a voice note test” — expected:
   “🎤 Transcribed: …” with that text and the lead receives it. Without a lead, expected:
   “No Telegram lead” and no transcription.
+- Without `VOICE_STT_URL`, select Whisper (or Parakeet) in **Settings → Voice**, set
+  `TELEGRAM_DESK_LOG_LEVEL=debug`, and send a voice note — expected: the transcript arrives
+  and the service log says `Voice note transcribed … "model":"whisper-large-v3-turbo-int8"`
+  (or the selected model), not the core default.
+- Start the GigaAM v3 sidecar (`openchamber-voice`, `127.0.0.1:8077`), restart the
+  OpenChamber service with `VOICE_STT_URL=http://127.0.0.1:8077`, and send a voice note —
+  expected: the transcript arrives, the status reports `activeModel: gigaam-v3-e2e-rnnt`,
+  and the sidecar log shows `ws final`. Stop the sidecar and send another note — expected:
+  it still transcribes through the selected OpenChamber model, with a fallback warning in
+  the service log.
 - With the local model still downloading (or removed in **Settings → Voice**), send a voice
   note — expected: “still downloading (N%)” or “No local dictation model is installed”, no
   transcript in the lead, and the bot keeps working. Reinstall the model afterward.

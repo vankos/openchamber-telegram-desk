@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.6.1. The design and the SDK constraints are in
+Status: v1.7.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 210 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 216 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -44,10 +44,12 @@ requested.
 - **Reply routing.** Reply to any bot message and the text goes to the session it belongs
   to. Replying to an open question card answers its text field instead.
 - **Voice notes.** Send a voice note in an allowed chat; Telegram Desk downloads it, decodes
-  it with ffmpeg and transcribes it with OpenChamber's **local** dictation model, then sends
-  the transcript to the bound lead and acknowledges with a short preview. No audio is stored
-  and no external speech service is used. Missing ffmpeg, a missing or still-downloading
-  model, silence and timeouts produce a clear reply instead of a crash.
+  it with ffmpeg and transcribes it with OpenChamber's **local** dictation using the model
+  selected in **Settings → Voice** (Whisper, Parakeet, …), or with the GigaAM v3 sidecar
+  when `VOICE_STT_URL` is configured. The transcript goes to the bound lead and is
+  acknowledged with a short preview. No audio is stored and no external speech service is
+  used. A missing ffmpeg, a missing or still-downloading model, silence and timeouts produce
+  a clear reply instead of a crash; a sidecar failure falls back to OpenChamber.
 - **Photo messages.** A photo or image document in an allowed chat is stored in a bounded
   temp file under the service data dir and sent to the bound lead as a real image attachment
   through OpenChamber's app prompt API, with the caption or a short default. Album items are
@@ -87,10 +89,10 @@ requested.
 - An OpenCode server managed by that OpenChamber instance.
 - Optional: **Chamber Control** installed and approved for the `/cc` menu. Without it, `/cc`
   explains that the menu is unavailable and all other commands still work.
-- For voice notes: a local dictation model installed in **OpenChamber Settings → Voice**
-  (`/api/dictation/status` must answer `available: true`) and **ffmpeg** on the `PATH` of the
-  machine running OpenChamber (or set `FFMPEG_PATH`). Voice notes stay local; no speech key
-  is needed.
+- For voice notes: **ffmpeg** on the `PATH` of the machine running OpenChamber (or set
+  `FFMPEG_PATH`), and either a local dictation model installed in **OpenChamber Settings →
+  Voice** (`/api/dictation/status` must answer `available: true`) or the optional GigaAM v3
+  sidecar at a loopback URL. Voice notes stay local; no speech key is needed.
 - A Telegram bot from [@BotFather](https://t.me/BotFather).
 - The extension is installed on the **server** that runs OpenChamber. VS Code does not load
   OpenChamber extensions. Mobile clients can open the panel and use the bot, but they do
@@ -201,8 +203,16 @@ Telegram lead. The path stays local:
 
 1. `getFile` and download the OGG/Opus into memory (20 MB cap; nothing is written to disk).
 2. `ffmpeg` decodes it from stdin to PCM16 mono 16 kHz on stdout.
-3. The PCM is streamed to OpenChamber's `/api/dictation/ws` with the local provider and the
-   model named by `/api/dictation/status?provider=local`.
+3. Choose the dictation target:
+   - **OpenChamber (default).** Read `sttLocalModel` from `GET /api/config/settings`, request
+     `/api/dictation/status?provider=local&localModel=<selected>`, and stream PCM to
+     OpenChamber's `/api/dictation/ws` with the same model. The model selected in
+     **Settings → Voice** now applies to Telegram voice notes (Whisper, Parakeet, or another
+     installed local model).
+   - **GigaAM v3 sidecar.** With `VOICE_STT_URL=http://127.0.0.1:8077`, both the status
+     request and the WebSocket go to the sidecar. Its status supplies
+     `activeModel: gigaam-v3-e2e-rnnt`. If the sidecar is unreachable or has no model, the
+     note falls back to the OpenChamber target above so it still transcribes.
 4. The final transcript goes through `sessions.send` to the lead; the bot replies
    `🎤 Transcribed: “…” / ✅ Sent to …`.
 
@@ -212,8 +222,14 @@ to install one in **Settings → Voice**; a failed download, a missing ffmpeg, a
 silence and a timeout each get their own clear reply. Nothing is sent to the lead and the
 process never crashes. Without a lead the bot asks to choose one first.
 
+The GigaAM v3 sidecar is a separate local ONNX service (no PyTorch) in the
+`openchamber-voice` repository. It understands OGG/Opus, WAV and PCM16 on the same
+dictation protocol. Keep it on loopback; it has no authentication. `VOICE_STT_URL` is read
+by the Telegram Desk service, so set it in the environment that starts OpenChamber and
+restart the service. Without it, OpenChamber remains the target.
+
 Voice notes and their transcripts are not stored. The audio buffer lives only for the
-request. The dictation status request and WebSocket are loopback calls; no external speech
+request. The settings, dictation status and WebSocket calls are loopback; no external speech
 service is used. `FFMPEG_PATH` overrides the ffmpeg binary, and the WebSocket client is the
 runtime's global one (Node 22+); an older runtime gets a clear unavailable reply.
 
@@ -444,7 +460,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (210 tests)
+npm test          # node:test unit + smoke tests (216 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

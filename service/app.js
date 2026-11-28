@@ -119,6 +119,8 @@ const createDeskService = ({
     fetchImpl,
     logger: log,
     clock,
+    appBase: env.VOICE_STT_URL || null,
+    fallbackToApp: Boolean(env.VOICE_STT_URL),
   });
   const photos = photoOverride ?? createPhotoSender({
     telegram,

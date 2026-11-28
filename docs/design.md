@@ -371,24 +371,41 @@ logged. Requests use a 6-second `AbortController` timeout.
 message.voice ── getFile ── download OGG/Opus (20 MB, memory only)
         │
         ▼
-ffmpeg pipe:0 ── PCM16 mono 16 kHz ── /api/dictation/ws (local provider)
+ffmpeg pipe:0 ── PCM16 mono 16 kHz
         │
-        ▼
+        ├─ VOICE_STT_URL set ── status + WS at the sidecar (GigaAM v3)
+        │        │
+        │        └─ sidecar down / no model ── fall back to OpenChamber
+        │
+        └─ OpenChamber ── GET /api/config/settings (sttLocalModel)
+                  │        └─ status + WS with localModel=<selected>
+                  ▼
 final transcript ── lead gate ── sessions.send ── ack with a short preview
 ```
 
-The service checks `/api/dictation/status?provider=local` before fetching the file. An
-unavailable status is mapped to a user-facing reason (`model_download_in_progress` with its
-percentage, `models_missing`, `model_download_failed`, or a generic STT unavailable) and the
-voice note is not downloaded. The WebSocket protocol is the same one the OpenChamber web
-client uses: `start` with `audio/pcm;rate=16000;bits=16` and the active local model, numbered
-base64 PCM chunks, then `finish`; the final message carries the text. The socket uses no
-Origin header (Node's global WebSocket), which the local passwordless route accepts.
+The service checks the dictation status before fetching the file. Without
+`VOICE_STT_URL`, it reads `sttLocalModel` from `/api/config/settings` and passes it as
+`localModel` to both `/api/dictation/status?provider=local` and the WebSocket, so the model
+selected in **Settings → Voice** applies to Telegram voice notes. With
+`VOICE_STT_URL=http://127.0.0.1:8077`, both calls go to the GigaAM v3 sidecar, whose status
+supplies `activeModel: gigaam-v3-e2e-rnnt`. If the sidecar is unreachable or reports no
+model, the service falls back to the OpenChamber target with its selected model.
+
+An unavailable status is mapped to a user-facing reason
+(`model_download_in_progress` with its percentage, `models_missing`,
+`model_download_failed`, or a generic STT unavailable) and the voice note is not downloaded.
+The WebSocket protocol is the same one the OpenChamber web client uses: `start` with
+`audio/pcm;rate=16000;bits=16` and the selected local model, numbered base64 PCM chunks,
+then `finish`; the final message carries the text. The socket uses no Origin header (Node's
+global WebSocket), which the local passwordless route accepts.
 
 `ffmpeg` is required because Telegram voice is OGG/Opus and the socket only accepts PCM16.
 It reads stdin, writes stdout, never touches disk, and is overridable with `FFMPEG_PATH`.
 The voice note is not persisted. `handleVoice` in the command layer applies the allowlist,
 rate limit and lead gate; a failure is a normal reply, never a thrown update handler.
+The selected-model settings read is loopback and only `sttLocalModel` is used; the settings
+response is not logged or stored. The sidecar is a separate local service and has no
+authentication, so it must stay on loopback.
 
 ### 4.7 Lead Desk
 

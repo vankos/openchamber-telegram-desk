@@ -21,12 +21,32 @@ const AVAILABLE = {
   ],
 };
 
+const SIDECAR = 'http://127.0.0.1:8077';
+const GIGAAM = {
+  provider: 'local',
+  available: true,
+  activeModel: 'gigaam-v3-e2e-rnnt',
+  models: [
+    { id: 'gigaam-v3-e2e-rnnt', installed: true, downloading: false, downloadProgress: null },
+  ],
+};
+const WHISPER = {
+  provider: 'local',
+  available: true,
+  activeModel: 'whisper-large-v3-turbo-int8',
+  models: [
+    { id: 'whisper-large-v3-turbo-int8', installed: true, downloading: false, downloadProgress: null },
+  ],
+};
+
+const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), {
+  status,
+  headers: { 'content-type': 'application/json' },
+});
+
 const statusFetch = (status) => async (url) => {
   assert.equal(url, `${APP}/api/dictation/status?provider=local`);
-  return new Response(JSON.stringify(status), {
-    status: 200,
-    headers: { 'content-type': 'application/json' },
-  });
+  return jsonResponse(status);
 };
 
 const makeTelegram = ({ file = { file_path: 'voice/file_1.oga' }, audio = Buffer.from('ogg') } = {}) => {
@@ -86,10 +106,23 @@ const makeSocketClass = (mode = 'ok') => {
   return { FakeWebSocket, instances };
 };
 
-const makeTranscriber = ({ status = AVAILABLE, telegram = makeTelegram(), sockets = makeSocketClass(), decodeAudio = async () => PCM, fetchImpl = null } = {}) => {
+const makeTranscriber = ({
+  status = AVAILABLE,
+  telegram = makeTelegram(),
+  sockets = makeSocketClass(),
+  decodeAudio = async () => PCM,
+  fetchImpl = null,
+  appBase = APP,
+  env = {},
+  localModel = null,
+  fallbackToApp = false,
+} = {}) => {
   const transcriber = createVoiceTranscriber({
     telegram,
-    appBase: APP,
+    appBase,
+    env,
+    localModel,
+    fallbackToApp,
     fetchImpl: fetchImpl ?? statusFetch(status),
     WebSocketImpl: sockets.FakeWebSocket,
     decodeAudio,
@@ -212,4 +245,140 @@ test('ffmpeg missing is a clear decode fallback', async () => {
       return true;
     },
   );
+});
+
+test('a configured GigaAM sidecar supplies the active model and socket', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    assert.equal(url, `${SIDECAR}/api/dictation/status?provider=local`);
+    return jsonResponse(GIGAAM);
+  };
+  const { transcriber, sockets } = makeTranscriber({ appBase: SIDECAR, fetchImpl });
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.deepEqual(calls, [`${SIDECAR}/api/dictation/status?provider=local`]);
+  const socket = sockets.instances[0];
+  assert.equal(socket.url, 'ws://127.0.0.1:8077/api/dictation/ws');
+  assert.deepEqual(socket.sent[0].options, {
+    provider: 'local',
+    correct: false,
+    localModel: 'gigaam-v3-e2e-rnnt',
+  });
+});
+
+test('the selected local model is read from OpenChamber settings', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url === `${APP}/api/config/settings`) {
+      return jsonResponse({ sttLocalModel: 'whisper-large-v3-turbo-int8' });
+    }
+    if (url === `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`) {
+      return jsonResponse(WHISPER);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber, sockets } = makeTranscriber({
+    appBase: null,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fetchImpl,
+  });
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.deepEqual(calls, [
+    `${APP}/api/config/settings`,
+    `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`,
+  ]);
+  assert.equal(sockets.instances[0].url, 'ws://127.0.0.1:57123/api/dictation/ws');
+  assert.equal(sockets.instances[0].sent[0].options.localModel, 'whisper-large-v3-turbo-int8');
+});
+
+test('an explicit localModel is sent to status and the socket', async () => {
+  const fetchImpl = async (url) => {
+    assert.equal(url, `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`);
+    return jsonResponse(WHISPER);
+  };
+  const { transcriber, sockets } = makeTranscriber({
+    appBase: APP,
+    localModel: 'whisper-large-v3-turbo-int8',
+    fetchImpl,
+  });
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.equal(sockets.instances[0].sent[0].options.localModel, 'whisper-large-v3-turbo-int8');
+});
+
+test('an unavailable sidecar falls back to the selected OpenChamber model', async () => {
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url.startsWith(SIDECAR)) throw new Error('sidecar is down');
+    if (url === `${APP}/api/config/settings`) {
+      return jsonResponse({ sttLocalModel: 'parakeet-ultra-int8' });
+    }
+    if (url === `${APP}/api/dictation/status?provider=local&localModel=parakeet-ultra-int8`) {
+      return jsonResponse(AVAILABLE);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber, sockets } = makeTranscriber({
+    appBase: SIDECAR,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fallbackToApp: true,
+    fetchImpl,
+  });
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.ok(calls.some((url) => url === `${SIDECAR}/api/dictation/status?provider=local`));
+  assert.ok(calls.includes(`${APP}/api/config/settings`));
+  assert.equal(sockets.instances[0].url, 'ws://127.0.0.1:57123/api/dictation/ws');
+  assert.equal(sockets.instances[0].sent[0].options.localModel, 'parakeet-ultra-int8');
+});
+
+test('a sidecar with no model falls back to OpenChamber', async () => {
+  const fetchImpl = async (url) => {
+    if (url.startsWith(SIDECAR)) {
+      return jsonResponse({ provider: 'local', available: false, reasonCode: 'models_missing', models: [] });
+    }
+    if (url === `${APP}/api/config/settings`) {
+      return jsonResponse({ sttLocalModel: 'whisper-large-v3-turbo-int8' });
+    }
+    if (url === `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`) {
+      return jsonResponse(WHISPER);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber, sockets } = makeTranscriber({
+    appBase: SIDECAR,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fallbackToApp: true,
+    fetchImpl,
+  });
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.equal(sockets.instances[0].url, 'ws://127.0.0.1:57123/api/dictation/ws');
+  assert.equal(sockets.instances[0].sent[0].options.localModel, 'whisper-large-v3-turbo-int8');
+});
+
+test('a failed settings read still uses the default local model', async () => {
+  const fetchImpl = async (url) => {
+    if (url === `${APP}/api/config/settings`) throw new Error('settings are unavailable');
+    if (url === `${APP}/api/dictation/status?provider=local`) return jsonResponse(AVAILABLE);
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber, sockets } = makeTranscriber({
+    appBase: null,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fetchImpl,
+  });
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.equal(sockets.instances[0].sent[0].options.localModel, 'parakeet-ultra-int8');
 });

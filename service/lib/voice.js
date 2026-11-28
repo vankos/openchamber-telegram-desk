@@ -140,6 +140,8 @@ const createVoiceTranscriber = ({
   logger = null,
   clock = Date.now,
   appBase = null,
+  localModel = null,
+  fallbackToApp = false,
   ffmpegPath = null,
   decodeAudio = null,
   maxVoiceBytes = DEFAULT_MAX_VOICE_BYTES,
@@ -148,36 +150,119 @@ const createVoiceTranscriber = ({
   statusTimeoutMs = STATUS_TIMEOUT_MS,
 } = {}) => {
   const configuredBase = trim(appBase);
+  const configuredModel = trim(localModel);
   let discovered = null;
-  const base = () => {
-    if (configuredBase) return configuredBase;
+  const discoveredBase = () => {
     if (discovered === null) discovered = discoverAppBases({ env });
     return discovered[0] ?? null;
   };
 
-  const status = async () => {
-    const origin = base();
-    if (!origin) {
-      throw new VoiceError('OpenChamber address is not known, so local dictation cannot be reached.', 'VOICE_STT_UNAVAILABLE');
-    }
+  const statusUrl = (origin, model) => {
+    const params = new URLSearchParams({ provider: 'local' });
+    if (model) params.set('localModel', model);
+    return `${origin}/api/dictation/status?${params.toString()}`;
+  };
+
+  const fetchStatus = async (origin, model = null) => {
     let response;
     try {
-      response = await fetchImpl(`${origin}/api/dictation/status?provider=local`, {
+      response = await fetchImpl(statusUrl(origin, model), {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(statusTimeoutMs),
       });
     } catch {
-      throw new VoiceError('OpenChamber did not answer the dictation status request.', 'VOICE_STT_UNAVAILABLE');
+      throw new VoiceError('The dictation service did not answer the status request.', 'VOICE_STT_UNAVAILABLE');
     }
     if (!response.ok) {
-      throw new VoiceError(`OpenChamber dictation answered HTTP ${response.status}.`, 'VOICE_STT_UNAVAILABLE');
+      throw new VoiceError(`The dictation service answered HTTP ${response.status}.`, 'VOICE_STT_UNAVAILABLE');
     }
     try {
       return await response.json();
     } catch {
-      throw new VoiceError('OpenChamber returned an unreadable dictation status.', 'VOICE_STT_UNAVAILABLE');
+      throw new VoiceError('The dictation service returned an unreadable status.', 'VOICE_STT_UNAVAILABLE');
     }
   };
+
+  // The core reports the default local model unless the client names the
+  // selected one. The web dictation client reads sttLocalModel from settings;
+  // a Telegram voice note has to do the same to use Whisper/Parakeet instead of
+  // silently falling back to the core default.
+  const readSettingsModel = async (origin) => {
+    try {
+      const response = await fetchImpl(`${origin}/api/config/settings`, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(statusTimeoutMs),
+      });
+      if (!response.ok) return null;
+      const body = await response.json();
+      return trim(body?.sttLocalModel) || null;
+    } catch (error) {
+      logger?.debug?.('Could not read sttLocalModel from OpenChamber settings', { code: error?.code ?? null });
+      return null;
+    }
+  };
+
+  const pickModel = (status, requested) => {
+    const active = trim(status?.activeModel);
+    if (!requested) return active || null;
+    const models = Array.isArray(status?.models) ? status.models : [];
+    const entry = models.find((item) => item?.id === requested);
+    if (entry && entry.installed === false) return active || null;
+    return requested;
+  };
+
+  const resolveAppTarget = async (origin) => {
+    const model = configuredModel || await readSettingsModel(origin);
+    const status = await fetchStatus(origin, model);
+    return {
+      origin,
+      status,
+      model: pickModel(status, model),
+    };
+  };
+
+  // appBase is the optional GigaAM sidecar (VOICE_STT_URL). Without it, use the
+  // OpenChamber app and its selected sttLocalModel. If a sidecar is configured
+  // but down, fall back to OpenChamber when asked so voice notes keep working.
+  const resolveTarget = async () => {
+    if (configuredBase) {
+      let status = null;
+      let failure = null;
+      try {
+        status = await fetchStatus(configuredBase, configuredModel || null);
+      } catch (error) {
+        failure = error;
+      }
+      if (status?.available === true) {
+        return {
+          origin: configuredBase,
+          status,
+          model: trim(configuredModel) || trim(status.activeModel) || null,
+        };
+      }
+      if (!fallbackToApp) {
+        if (status) throw unavailable(status);
+        throw failure;
+      }
+      const fallback = discoveredBase();
+      if (!fallback || fallback === configuredBase) {
+        if (status) throw unavailable(status);
+        throw failure;
+      }
+      logger?.warn?.('Voice sidecar is unavailable; falling back to OpenChamber', {
+        code: failure?.code ?? null,
+        reason: status?.reasonCode ?? null,
+      });
+      return resolveAppTarget(fallback);
+    }
+    const origin = discoveredBase();
+    if (!origin) {
+      throw new VoiceError('OpenChamber address is not known, so local dictation cannot be reached.', 'VOICE_STT_UNAVAILABLE');
+    }
+    return resolveAppTarget(origin);
+  };
+
+  const status = async () => (await resolveTarget()).status;
 
   const transcribePcm = (pcm, { origin, localModel = null } = {}) => new Promise((resolve, reject) => {
     if (typeof WebSocketImpl !== 'function') {
@@ -268,8 +353,8 @@ const createVoiceTranscriber = ({
     if (!telegram || typeof telegram.getFile !== 'function' || typeof telegram.downloadFile !== 'function') {
       throw new VoiceError('Voice notes are not configured.', 'VOICE_UNAVAILABLE');
     }
-    const dictation = await status();
-    if (dictation?.available !== true) throw unavailable(dictation);
+    const target = await resolveTarget();
+    if (target.status?.available !== true) throw unavailable(target.status);
 
     const fileId = trim(voice?.file_id);
     if (!fileId) throw new VoiceError('The voice note has no file.', 'VOICE_BAD_FILE');
@@ -306,12 +391,12 @@ const createVoiceTranscriber = ({
     if (!pcm?.length) throw new VoiceError('The voice note is empty.', 'VOICE_EMPTY_AUDIO');
 
     const text = await transcribePcm(pcm, {
-      origin: base(),
-      localModel: trim(dictation.activeModel) || null,
+      origin: target.origin,
+      localModel: target.model,
     });
     const clean = String(text ?? '').trim();
     if (!clean) throw new VoiceError('No speech was recognized in that voice note.', 'VOICE_NO_SPEECH');
-    logger?.debug?.('Voice note transcribed', { bytes: pcm.length, chars: clean.length });
+    logger?.debug?.('Voice note transcribed', { bytes: pcm.length, chars: clean.length, model: target.model });
     return clean;
   };
 
