@@ -396,7 +396,11 @@ const createCommands = ({
         return reply(formatHelp());
       case '/status': {
         const snapshot = await workSnapshot();
-        return reply(formatStatus({ ...snapshot, now: clock() }));
+        const notices = typeof store.crewNoticesStatus === 'function' ? store.crewNoticesStatus() : null;
+        const noticeHint = notices
+          ? `Crew task notices: ${notices.enabled ? 'on' : 'off'} — toggle in the Telegram Desk panel.`
+          : null;
+        return reply(formatStatus({ ...snapshot, now: clock(), noticeHint }));
       }
       case '/sessions': {
         const snapshot = await workSnapshot();

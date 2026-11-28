@@ -11,6 +11,7 @@ const {
   formatPermission,
   formatTurnFinished,
   formatTurnFailed,
+  formatCrewTaskNotice,
   formatStatus,
   formatSessions,
   formatDigest,
@@ -114,6 +115,56 @@ test('formatTurnFailed includes the error type', () => {
   const card = formatTurnFailed({ sessionTitle: 'Fix', error: { type: 'api_error', message: 'rate limited' } });
   assert.match(card.text, /api_error/);
   assert.match(card.text, /rate limited/);
+});
+
+test('formatCrewTaskNotice names all workers, outcome, duration and a bounded summary', () => {
+  const workers = [
+    { id: 'wrk_a', name: 'Ada' },
+    { id: 'wrk_b', name: 'Bea' },
+  ];
+  const card = formatCrewTaskNotice({
+    task: {
+      id: 'ctask_1',
+      title: 'Ship the card',
+      status: 'done',
+      outcome: 'done',
+      workers,
+      startedAt: 10_000,
+      finishedAt: 70_000,
+      report: { outcome: 'done', summary: 'The card ships.', workers },
+    },
+    now: 70_000,
+  });
+  assert.match(card.text, /Crew task done/);
+  assert.match(card.text, /Ship the card/);
+  assert.match(card.text, /Workers: Ada, Bea/);
+  assert.match(card.text, /Outcome: done · 1m/);
+  assert.match(card.text, /The card ships/);
+  assert.doesNotMatch(card.plain, /Reply to this message/i, 'no continue footer');
+  assert.doesNotMatch(card.plain, /continue the session/i);
+});
+
+test('formatCrewTaskNotice handles a failed task and clips the summary', () => {
+  const long = 'x'.repeat(900);
+  const card = formatCrewTaskNotice({
+    task: {
+      id: 'ctask_2',
+      title: 'Break it',
+      status: 'failed',
+      workers: [{ id: 'wrk_a', name: 'Ada' }],
+      startedAt: 10_000,
+      finishedAt: 40_000,
+      error: 'exit 1',
+      report: { outcome: 'failed', summary: long },
+    },
+    now: 40_000,
+  });
+  assert.match(card.text, /Crew task failed/);
+  assert.match(card.text, /Workers: Ada/);
+  assert.match(card.text, /Outcome: failed · 30s/);
+  assert.match(card.plain, /…/);
+  assert.ok(card.plain.length < 1000, 'the summary is bounded');
+  assert.doesNotMatch(card.plain, /Reply to this message/i);
 });
 
 test('formatStatus shows work counts and escapes busy session titles', () => {

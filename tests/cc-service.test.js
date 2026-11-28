@@ -78,6 +78,9 @@ const makeCc = () => {
       calls.push(['search', q, limit]);
       return { sessions: [] };
     },
+    async crewTasks() {
+      return { tasks: [] };
+    },
   };
 };
 
@@ -589,6 +592,56 @@ test('a saved voice sidecar URL is applied when the service starts', async () =>
     assert.deepEqual(applied, ['http://127.0.0.1:8078']);
     assert.equal(h.service.store.voiceSidecarUrl(), 'http://127.0.0.1:8078');
     assert.equal(h.service.store.state.voiceSttUrlSetAt, 500);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('crew notifications are on by default and the panel toggle is bearer-protected', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-crew-notify-'));
+  const h = await createHarness(dir);
+  try {
+    const base = `http://127.0.0.1:${h.port}`;
+    const headers = { Authorization: `Bearer ${SERVICE_TOKEN}`, 'Content-Type': 'application/json' };
+
+    let status = await (await fetch(`${base}/status`, { headers })).json();
+    assert.equal(status.crewNotices.enabled, true, 'default is on');
+    assert.equal(status.crewNotices.initialized, false);
+
+    let response = await fetch(`${base}/crew-notify`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: false }),
+    });
+    assert.equal(response.status, 200);
+    status = await (await fetch(`${base}/status`, { headers })).json();
+    assert.equal(status.crewNotices.enabled, false);
+
+    response = await fetch(`${base}/crew-notify`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: 'yes' }),
+    });
+    assert.equal(response.status, 400);
+    response = await fetch(`${base}/crew-notify`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled: true }),
+    });
+    assert.equal(response.status, 401, 'the toggle route is bearer-protected');
+
+    const enabled = await (await fetch(`${base}/crew-notify`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ enabled: true }),
+    })).json();
+    assert.equal(enabled.ok, true);
+    assert.equal(enabled.crewNotices.enabled, true);
+    await settle(80);
+    status = await (await fetch(`${base}/status`, { headers })).json();
+    assert.equal(status.crewNotices.initialized, true, 'enabling seeds from the CC task list');
+    assert.equal(h.sent.length, 0, 'seeding does not send a notice');
   } finally {
     await h.service.stop();
     await fs.rm(dir, { recursive: true, force: true });

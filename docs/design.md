@@ -517,6 +517,32 @@ truncated to 1,000 characters and kept only in memory; it is never written to st
 and clears on restart. Both routes are bearer-protected and return no bot token or secret;
 the sidecar URL is redacted of userinfo, query and hash before display.
 
+### 4.11 Crew task completion notices
+
+```
+POST /crew-notify (bearer) ── { enabled: boolean }
+        ├─ store.setCrewNoticesEnabled   false stops polling; true reseeds
+        └─ poll now when enabled
+
+every 45 s (TELEGRAM_DESK_CREW_NOTICE_INTERVAL_MS, min 5 s)
+        │
+        ├─ cc.crewTasks({ status: 'done,failed', limit: 100 })
+        │      └─ CC down ── record lastError, silent retry, no crash
+        ├─ first successful poll ── seed cursor past every finishedAt, send nothing
+        ├─ later poll ── tasks finishedAt ≥ cursor, id not in notified, ≤ 7 days old
+        │      └─ outbox.enqueue(kind: 'crew', chatId: primary) ── one message each
+        └─ mark notified: cursor + task id persisted in state.json
+```
+
+The message is built by `formatCrewTaskNotice`: title, the canonical `Workers: A, B`, the
+outcome and duration, and the report summary clipped to 500 characters. A failed task says
+`❌ Crew task failed`; there is no continue-session footer and no reply prompt. Notices go
+to `primaryChatId` only while it is in the effective allowlist, and use the normal outbox,
+so a Telegram 429 or a transient failure retries with the existing pacing. The watermark
+suppresses duplicates across an overlapping poll and a restart; a task finished after the
+last check is caught up once. The panel toggle is stored as `crewNotices.enabled` (default
+on) and `/status` prints its state.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.

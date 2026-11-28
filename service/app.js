@@ -12,6 +12,7 @@ const { createChamberControlClient } = require('./lib/cc');
 const { createChamberMenu } = require('./lib/menu');
 const { createTelegramClient } = require('./lib/telegram');
 const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
+const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
@@ -82,6 +83,7 @@ const createDeskService = ({
   menuOverride = null,
   voiceOverride = null,
   photoOverride = null,
+  crewNoticesOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
   const insecure = env.TELEGRAM_DESK_ALLOW_INSECURE === '1';
@@ -167,6 +169,25 @@ const createDeskService = ({
     },
     onDelivered: () => {
       // The panel polls /status; no push is required.
+    },
+  });
+
+  // Crew task completion notices reuse the CC client and the outbox. The chat
+  // is the primary (bound) chat and only while it is in the effective
+  // allowlist, so a removed chat never receives notices.
+  const crewNotices = crewNoticesOverride ?? createCrewNotices({
+    store,
+    cc,
+    outbox,
+    logger: log,
+    clock,
+    intervalMs: Number(env.TELEGRAM_DESK_CREW_NOTICE_INTERVAL_MS) || undefined,
+    getChatId: () => {
+      if (!settingsReady) return null;
+      const id = store.state.primaryChatId;
+      if (!Number.isSafeInteger(id) || id === 0) return null;
+      if (!effectiveIds(settings.settingsAllowlist, store.state.pairedIds).includes(id)) return null;
+      return id;
     },
   });
 
@@ -377,6 +398,7 @@ const createDeskService = ({
         available: Boolean(cc?.available),
         lastError: cc?.lastError ?? null,
       },
+      crewNotices: store.crewNoticesStatus(),
       stats: { ...store.state.stats },
     };
   };
@@ -642,6 +664,18 @@ const createDeskService = ({
       }
       const result = handleNotifyMode(body);
       sendJson(res, result.status, result.body);
+      return;
+    }
+    if (pathname === '/crew-notify' && method === 'POST') {
+      const body = parseJson(await readBody(req));
+      if (!body || typeof body.enabled !== 'boolean') {
+        sendJson(res, 400, { ok: false, error: 'enabled must be true or false' });
+        return;
+      }
+      const enabled = store.setCrewNoticesEnabled(body.enabled);
+      await store.flush();
+      if (enabled && typeof crewNotices?.poll === 'function') void crewNotices.poll();
+      sendJson(res, 200, { ok: true, crewNotices: store.crewNoticesStatus() });
       return;
     }
     if (pathname === '/allowlist/remove' && method === 'POST') {
@@ -1024,6 +1058,7 @@ const createDeskService = ({
       const pruneTimer = setInterval(() => store.prune(), 5 * 60 * 1000);
       for (const timer of [settingsTimer, outboxTimer, pruneTimer]) timer.unref?.();
       timers.push(settingsTimer, outboxTimer, pruneTimer);
+      crewNotices?.start?.();
       void pollLoop();
     }
     // After state load and the host/OpenCode clients exist. Exactly once: an unknown
@@ -1041,6 +1076,7 @@ const createDeskService = ({
     if (stopping) return;
     stopping = true;
     pollController?.abort();
+    crewNotices?.stop?.();
     for (const timer of timers.splice(0)) clearInterval(timer);
     if (server) {
       const closed = new Promise((resolve) => server.close(() => resolve()));
@@ -1076,6 +1112,7 @@ const createDeskService = ({
     commands,
     menu,
     cc,
+    crewNotices,
     getBotInfo: () => botInfo,
   };
 };

@@ -224,6 +224,51 @@ const formatTurnFailed = ({ sessionTitle: title, error }) => {
   return { text: html, plain: htmlToPlain(html) };
 };
 
+// Crew credit is a list of { id, name }; a task from an older CC may only carry
+// workerName. The line is canonical across Crew and Telegram: "Workers: A, B".
+const crewWorkersLine = (task) => {
+  const listed = Array.isArray(task?.workers) && task.workers.length
+    ? task.workers
+    : (Array.isArray(task?.report?.workers) ? task.report.workers : []);
+  const names = [];
+  for (const worker of listed) {
+    const name = clip(typeof worker === 'string' ? worker : worker?.name || worker?.id || '', 120);
+    if (name && !names.some((entry) => entry.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  if (!names.length) {
+    const fallback = clip(task?.workerName || task?.workerId || '', 120);
+    if (fallback) names.push(fallback);
+  }
+  return `Workers: ${names.length ? names.join(', ') : '—'}`;
+};
+
+/**
+ * A Crew task completion card for Telegram. It deliberately has no
+ * continue-session footer: the notice is a status update, not a reply prompt.
+ */
+const formatCrewTaskNotice = ({ task = {}, now = Date.now() } = {}) => {
+  const failed = task.status === 'failed'
+    || task.outcome === 'failed'
+    || task.report?.outcome === 'failed';
+  const title = clip(task.title || task.goal || task.id || 'Crew task', 160);
+  const outcome = clip(task.outcome || task.report?.outcome || task.status || 'unknown', 40);
+  const startedAt = Number(task.startedAt || task.createdAt);
+  const finishedAt = Number(task.finishedAt || now);
+  const duration = Number.isFinite(startedAt) && startedAt > 0 && finishedAt >= startedAt
+    ? formatDuration(finishedAt - startedAt)
+    : null;
+  const summary = clip(task.report?.summary || (failed ? task.error : '') || '', 500);
+  const lines = [
+    `${failed ? '❌' : '✅'} <b>Crew task ${failed ? 'failed' : 'done'}</b>`,
+    `<b>${escapeHtml(title)}</b>`,
+    escapeHtml(crewWorkersLine(task)),
+    `Outcome: ${escapeHtml(outcome)}${duration ? ` · ${escapeHtml(duration)}` : ''}`,
+  ];
+  if (summary) lines.push(`<blockquote>${escapeHtml(summary)}</blockquote>`);
+  const html = clipHtmlSafe(lines.join('\n'));
+  return { text: html, plain: htmlToPlain(html) };
+};
+
 const formatQuestionUnavailable = ({ sessionTitle: title }) => {
   const html = clipHtmlSafe([
     `❓ <b>${escapeHtml(sessionTitle(title))}</b> asked a question.`,
@@ -334,6 +379,7 @@ const formatWorkView = ({
   sessionLimit = 15,
   workerLimit = 8,
   queuedLimit = 1,
+  noticeHint = null,
 }) => {
   const counts = { busy: 0, waiting: 0 };
   for (const session of sessions) {
@@ -366,6 +412,7 @@ const formatWorkView = ({
     if (others.length > sessionLimit) lines.push(`<i>+${others.length - sessionLimit} more.</i>`);
   }
 
+  if (noticeHint) lines.push('', `<i>${escapeHtml(noticeHint)}</i>`);
   lines.push('', lead
     ? '<i>Send a plain message to the Telegram lead, or reply to a bot message.</i>'
     : '<i>Choose a lead in the Telegram Desk panel to send messages from Telegram.</i>');
@@ -373,12 +420,13 @@ const formatWorkView = ({
   return { text: html, plain: htmlToPlain(html) };
 };
 
-const formatStatus = ({ lead = null, sessions = [], crew = null, now = Date.now() } = {}) => formatWorkView({
+const formatStatus = ({ lead = null, sessions = [], crew = null, now = Date.now(), noticeHint = null } = {}) => formatWorkView({
   title: '📊 <b>Work now</b>',
   lead,
   sessions,
   crew,
   now,
+  noticeHint,
   sessionLimit: 8,
   workerLimit: 6,
   queuedLimit: 1,
@@ -658,6 +706,7 @@ module.exports = {
   formatPermission,
   formatTurnFinished,
   formatTurnFailed,
+  formatCrewTaskNotice,
   formatQuestionUnavailable,
   formatPageQuestion,
   formatStatus,

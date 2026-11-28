@@ -25,6 +25,7 @@ const state = {
   voiceLoading: false,
   voiceConfigSaving: false,
   voiceConfigDirty: false,
+  crewNotifySaving: false,
   lastLoadedAt: 0,
 };
 
@@ -108,6 +109,7 @@ const setBusy = (key, value) => {
   if (key === 'test') $('test-button').disabled = value;
   if (key === 'pair') $('pair-button').disabled = value;
   if (key === 'notify') $('notify-mode').disabled = value;
+  if (key === 'crew-notify') $('crew-notify-toggle').disabled = value;
   if (key === 'lead') {
     $('lead-set-button').disabled = value;
     $('lead-clear-button').disabled = value;
@@ -235,6 +237,20 @@ const renderNotify = (status) => {
   if (select.value !== preferences.notifyMode) select.value = preferences.notifyMode;
   const source = preferences.override ? 'set here' : `from settings: ${preferences.setting}`;
   setText('notify-hint', `Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. The default is all. Current value: ${source}.`);
+};
+
+const renderCrewNotify = (status) => {
+  const notices = status?.crewNotices;
+  const toggle = $('crew-notify-toggle');
+  if (toggle && !state.crewNotifySaving) toggle.checked = notices ? notices.enabled !== false : true;
+  if (!notices) {
+    setText('crew-notify-hint', 'When a Crew task finishes, send one message here with its title, workers, outcome, duration and a short summary.');
+    return;
+  }
+  const when = notices.lastPollAt ? `last check ${relative(notices.lastPollAt)}` : 'no check yet';
+  const sent = notices.sent ? ` · ${notices.sent} sent` : '';
+  const error = notices.lastError ? ` · ${notices.lastError}` : '';
+  setText('crew-notify-hint', `When a Crew task finishes, send one message here with its title, workers, outcome, duration and a short summary. ${notices.enabled ? 'On' : 'Off'} · ${when}${sent}${error}`);
 };
 
 const sidecarText = (sidecar) => {
@@ -575,6 +591,7 @@ const renderStatus = (status) => {
   renderPairing(status);
   renderLead(status);
   renderNotify(status);
+  renderCrewNotify(status);
   renderEvents(status);
   const pending = status?.pending ?? { questions: 0, permissions: 0 };
   const count = (pending.questions ?? 0) + (pending.permissions ?? 0);
@@ -709,10 +726,40 @@ const changeNotifyMode = async () => {
   }
 };
 
+const changeCrewNotify = async () => {
+  if (state.crewNotifySaving) return;
+  const toggle = $('crew-notify-toggle');
+  const enabled = Boolean(toggle?.checked);
+  state.crewNotifySaving = true;
+  setBusy('crew-notify', true);
+  setResult('crew-notify-result', 'Saving…');
+  try {
+    const result = await request('POST', '/crew-notify', { enabled });
+    if (result.status === 200 && result.body.ok) {
+      if (state.status) state.status.crewNotices = result.body.crewNotices;
+      setResult('crew-notify-result', enabled
+        ? 'On. New Crew completions will arrive here.'
+        : 'Off. Crew completions stay in Chamber Control.');
+      renderCrewNotify(state.status);
+      await loadStatus();
+    } else {
+      setResult('crew-notify-result', result.body.error || `HTTP ${result.status}`, true);
+      if (toggle) toggle.checked = !enabled;
+    }
+  } catch (error) {
+    setResult('crew-notify-result', serviceError(error), true);
+    if (toggle) toggle.checked = !enabled;
+  } finally {
+    state.crewNotifySaving = false;
+    setBusy('crew-notify', false);
+  }
+};
+
 const bind = () => {
   $('test-button').addEventListener('click', () => void sendTest());
   $('pair-button').addEventListener('click', () => void createPairCode());
   $('notify-mode').addEventListener('change', () => void changeNotifyMode());
+  $('crew-notify-toggle').addEventListener('change', () => void changeCrewNotify());
   $('lead-set-button').addEventListener('click', () => void setLead());
   $('lead-clear-button').addEventListener('click', () => void clearLead());
   $('lead-retry-button').addEventListener('click', () => void loadSessions());

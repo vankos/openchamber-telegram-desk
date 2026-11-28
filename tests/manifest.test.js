@@ -35,7 +35,10 @@ test('all files the host checks at install exist', () => {
   assert.match(html, /id="lead-clear-button"/);
   assert.match(html, /id="lead-sessions-status"/);
   assert.match(html, /id="lead-retry-button"/);
+  assert.match(html, /id="crew-notify-toggle"/);
+  assert.match(html, /Crew task notifications/);
   const panel = readFileSync(path.join(root, 'panel/main.js'), 'utf8');
   assert.ok(!/^\s*(import|export)\s/m.test(panel), 'panel bundle must be a classic IIFE');
   assert.match(panel, /\/lead/);
+  assert.match(panel, /\/crew-notify/);
 });

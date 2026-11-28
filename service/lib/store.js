@@ -32,6 +32,15 @@ const defaultState = () => ({
   leadPaused: false,
   voiceSttUrl: null,
   voiceSttUrlSetAt: null,
+  crewNotices: {
+    enabled: true,
+    initialized: false,
+    cursor: 0,
+    notified: {},
+    lastPollAt: 0,
+    lastSentAt: 0,
+    lastError: null,
+  },
   preferences: { notifyMode: null },
   outbox: [],
   recentEvents: [],
@@ -138,6 +147,21 @@ class Store {
     }
     if (!state.voiceSttUrl) state.voiceSttUrlSetAt = null;
     else if (!Number.isFinite(state.voiceSttUrlSetAt) || state.voiceSttUrlSetAt <= 0) state.voiceSttUrlSetAt = null;
+    if (!isObject(state.crewNotices)) {
+      state.crewNotices = { enabled: true, initialized: false, cursor: 0, notified: {}, lastPollAt: 0, lastSentAt: 0, lastError: null };
+    }
+    const notices = state.crewNotices;
+    notices.enabled = notices.enabled !== false;
+    notices.initialized = notices.initialized === true;
+    if (!Number.isFinite(notices.cursor) || notices.cursor < 0) notices.cursor = 0;
+    notices.notified = mapValues(notices.notified);
+    for (const [id, finishedAt] of Object.entries(notices.notified)) {
+      if (!Number.isFinite(finishedAt) || finishedAt <= 0) delete notices.notified[id];
+    }
+    for (const key of ['lastPollAt', 'lastSentAt']) {
+      if (!Number.isFinite(notices[key]) || notices[key] < 0) notices[key] = 0;
+    }
+    if (typeof notices.lastError !== 'string' || !notices.lastError.trim()) notices.lastError = null;
     if (!isObject(state.preferences)) state.preferences = { notifyMode: null };
     if (!['all', 'active', 'off', null].includes(state.preferences.notifyMode)) state.preferences.notifyMode = null;
     if (!Array.isArray(state.outbox)) state.outbox = [];
@@ -465,6 +489,83 @@ class Store {
   setNotifyPreference(mode) {
     this.state.preferences.notifyMode = ['all', 'active', 'off'].includes(mode) ? mode : null;
     this.touch();
+  }
+
+  /**
+   * Crew completion notices. The cursor is the newest finishedAt already
+   * handled; `notified` keeps the ids so an overlapping poll or a restart does
+   * not send the same task twice. Enabling after it was off seeds again on the
+   * next poll, so tasks finished while notices were off are not replayed.
+   */
+  crewNoticesEnabled() {
+    return this.state.crewNotices.enabled !== false;
+  }
+
+  setCrewNoticesEnabled(enabled) {
+    const next = enabled !== false;
+    const state = this.state.crewNotices;
+    if (state.enabled === next) return next;
+    state.enabled = next;
+    if (next) state.initialized = false;
+    this.touch();
+    return next;
+  }
+
+  seedCrewNotices(cursor, at = this.clock()) {
+    const state = this.state.crewNotices;
+    const value = Number(cursor);
+    state.initialized = true;
+    state.cursor = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
+    state.lastPollAt = at;
+    state.lastError = null;
+    this.touch();
+    return state.cursor;
+  }
+
+  crewTaskNotified(taskId) {
+    return Object.prototype.hasOwnProperty.call(this.state.crewNotices.notified, taskId);
+  }
+
+  markCrewTaskNotified(taskId, finishedAt, at = this.clock()) {
+    if (!taskId) return;
+    const state = this.state.crewNotices;
+    const when = Number(finishedAt);
+    if (!Number.isFinite(when) || when <= 0) return;
+    state.notified[taskId] = when;
+    state.cursor = Math.max(state.cursor, when);
+    state.lastSentAt = at;
+    state.lastPollAt = at;
+    state.lastError = null;
+    const keys = Object.keys(state.notified);
+    if (keys.length > 300) {
+      keys
+        .sort((a, b) => state.notified[a] - state.notified[b])
+        .slice(0, keys.length - 300)
+        .forEach((key) => delete state.notified[key]);
+    }
+    this.touch();
+  }
+
+  recordCrewNoticesPoll(at, error = null) {
+    // Poll bookkeeping is in memory only: lastPollAt/lastError are shown in the
+    // panel and a state write every interval would be noise. The cursor and the
+    // notified ids above are the durable watermark.
+    const state = this.state.crewNotices;
+    state.lastPollAt = Number.isFinite(at) && at > 0 ? at : this.clock();
+    state.lastError = typeof error === 'string' && error.trim() ? error.trim().slice(0, 500) : null;
+  }
+
+  crewNoticesStatus() {
+    const state = this.state.crewNotices;
+    return {
+      enabled: state.enabled !== false,
+      initialized: state.initialized === true,
+      cursor: state.cursor,
+      lastPollAt: state.lastPollAt,
+      lastSentAt: state.lastSentAt,
+      lastError: state.lastError,
+      sent: Object.keys(state.notified).length,
+    };
   }
 
   leadSession() {

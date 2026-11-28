@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.9.0. The design and the SDK constraints are in
+Status: v1.10.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 223 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 242 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -68,6 +68,13 @@ requested.
   Chamber Control is optional; without it the commands fall back to the busy/waiting
   session list with a clear note. This is a user-initiated operator view and never
   creates session-event cards.
+- **Crew task notices.** When a Crew task finishes, the bot sends one message with the
+  task title, the canonical `Workers: A, B` line, the outcome, the duration and a short
+  summary; failed tasks get the failed card too. Chamber Control is polled every 45
+  seconds; a persisted watermark seeds the first run and prevents duplicates across
+  restarts, while a task finished after the previous check is caught up once. The
+  **Crew task notifications** toggle in the panel (on by default) suppresses them, and
+  `/status` shows the current state.
 - **Lead Desk.** `/cc` → **Lead** mirrors the selected lead's header-menu digest: title,
   Suggestions, New since your last message and Now, plus Needs you when the lead wrote one.
   Switch between the lead sessions OpenChamber knows, refresh, or open the lead's chat. The
@@ -122,7 +129,8 @@ requested.
      Telegram Desk panel shows the real status.
    - Optionally fill **Allowed Telegram user/chat IDs** with numeric IDs separated by
      commas. This is an alternative or addition to pairing.
-   - Optionally set **Turn notifications** to `all` (default), `active` or `off`.
+   - Optionally set **Turn notifications** to `all` (default), `active` or `off`, and leave
+     **Crew task notifications** on (the default) to get a message when a Crew task finishes.
 5. Open the **Telegram Desk** rail panel. Once the service reads the token it shows the bot
    username and “connected”.
 6. Click **Create pairing code**, then send `/start CODE` (for example
@@ -300,6 +308,46 @@ only.` and still list the busy/waiting sessions. The work view is user-initiated
 creates session-event cards, and event delivery remains lead-only. `/digest` stays
 lead-scoped.
 
+## Crew task notices
+
+A Crew task that finishes while Telegram Desk is running produces one Telegram message in
+the bound chat (the primary paired chat), without creating a session-event card and without
+waking the lead:
+
+```
+✅ Crew task done
+Ship the STT card
+Workers: Forge, Voice
+Outcome: done · 12m
+<summary…>
+```
+
+A failed task says `❌ Crew task failed` and its outcome/error; both carry the same
+`Workers:` line with every participant, the duration and a summary clipped to 500
+characters. There is no continue-session footer and no reply prompt; reply routing is
+unchanged.
+
+- **Polling.** Every 45 seconds the service asks Chamber Control for
+  `/api/crew/tasks?status=done,failed&limit=100`. There is no CC feed, so this is a bounded
+  poll, not a push. `TELEGRAM_DESK_CREW_NOTICE_INTERVAL_MS` overrides the interval (minimum
+  5 seconds, for tests).
+- **Watermark.** `state.json` stores `crewNotices.cursor` (newest `finishedAt` handled) and
+  the notified task ids. The first successful poll seeds the cursor past every existing
+  finished task, so installing this version does not replay the Crew history. Every later
+  poll notifies tasks at or after the cursor that were not notified yet, which catches up a
+  task finished while the poll was between runs or while the service was restarting. A
+  restart keeps the cursor, so nothing is sent twice.
+- **Toggle.** The panel's **Turn notifications** card has **Crew task notifications** (on by
+  default). Turning it off stops polling; turning it back on seeds again instead of
+  replaying tasks that finished while it was off. The toggle is persisted in the extension
+  state, not in an environment variable.
+- **Chat and retries.** Notices go to the primary chat only while it is in the effective
+  allowlist. They use the normal outbox, so Telegram 429s and transient failures retry with
+  the usual pacing; a chat removed from the allowlist drops the notice.
+- **CC unavailable.** A stopped or unreachable Chamber Control is a silent retry: the poll
+  records `crewNotices.lastError` for the panel and the bot keeps working. `/status` shows
+  `Crew task notices: on|off — toggle in the Telegram Desk panel.`
+
 ## Chamber Control menu
 
 Install and approve the **Chamber Control** extension (the `chamber-control` service) if you
@@ -419,7 +467,8 @@ press does nothing else.
 
 State is `OPENCHAMBER_SERVICE_DATA_DIR/state.json`, written atomically with mode 0600. It
 contains the Telegram offset, message→session/form routes, opaque callback refs, open forms
-and permissions, the paired IDs, notification preference, the lead binding
+and permissions, the paired IDs, notification preference, the Crew notice watermark
+(`crewNotices.cursor` and notified task ids), the lead binding
 (`leadSessionId`, title, `setAt`, and the pause left by a removed lead), menu refs and prompt
 bindings, recent event metadata and the outbox. It contains no token and no full transcript.
 Menu refs and prompts are pruned when their TTL ends; an old button then answers “expired”.
@@ -483,7 +532,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (223 tests)
+npm test          # node:test unit + smoke tests (242 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

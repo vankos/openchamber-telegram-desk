@@ -96,6 +96,8 @@ test('/status reports waiting, busy and idle sessions', async () => {
   assert.match(result.text, /1 busy/);
   assert.match(result.text, /1 waiting/);
   assert.match(result.text, /Fix parser/);
+  assert.match(result.text, /Crew task notices: on/);
+  assert.match(result.text, /Telegram Desk panel/);
 });
 
 test('/sessions lists work in progress and stores the list index', async () => {
