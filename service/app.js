@@ -547,6 +547,19 @@ const createDeskService = ({
       sendJson(res, 200, getStatus());
       return;
     }
+    if (pathname === '/voice-status' && method === 'GET') {
+      if (typeof voice?.statusInfo !== 'function') {
+        sendJson(res, 200, { ok: false, error: 'Voice status is not available in this Telegram Desk build.' });
+        return;
+      }
+      try {
+        const status = await voice.statusInfo();
+        sendJson(res, 200, { ok: true, voice: status });
+      } catch (error) {
+        sendJson(res, 200, { ok: false, error: safeError(error).message || 'Voice status is unavailable.' });
+      }
+      return;
+    }
     if (pathname === '/sessions' && method === 'GET') {
       const sessions = await commands.listSessions({ withStatus: true, limit: 25 });
       sendJson(res, 200, { ok: true, sessions });

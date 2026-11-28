@@ -2014,6 +2014,9 @@ ${GUEST_UI_LOOK_CSS}`;
     pairResult: "",
     notifyResult: "",
     leadResult: "",
+    voice: null,
+    voiceError: null,
+    voiceLoading: false,
     lastLoadedAt: 0
   };
   var relative = (timestamp) => {
@@ -2205,6 +2208,74 @@ ${GUEST_UI_LOOK_CSS}`;
     if (select.value !== preferences.notifyMode) select.value = preferences.notifyMode;
     const source = preferences.override ? "set here" : `from settings: ${preferences.setting}`;
     setText2("notify-hint", `Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. The default is all. Current value: ${source}.`);
+  };
+  var sidecarText = (sidecar) => {
+    if (!sidecar) return "\u2014";
+    const stateText = sidecar.configured ? sidecar.up ? "up" : "down" : sidecar.up ? "not configured \xB7 default up" : "not configured";
+    const latency = Number.isFinite(sidecar.latencyMs) ? ` \xB7 ${sidecar.latencyMs} ms` : "";
+    return `${stateText}${latency}${sidecar.url ? ` \xB7 ${sidecar.url}` : ""}`;
+  };
+  var sidecarModelText = (sidecar) => {
+    if (!sidecar) return "\u2014";
+    if (!sidecar.up) return sidecar.error || "unavailable";
+    const model = sidecar.model || "no model reported";
+    const uptime = Number.isFinite(sidecar.uptimeSeconds) ? ` \xB7 up ${duration(sidecar.uptimeSeconds * 1e3)}` : "";
+    return `${model}${uptime}`;
+  };
+  var voiceTargetText = (voice) => {
+    if (!voice) return "\u2014";
+    if (voice.target === "sidecar") return "GigaAM sidecar";
+    if (voice.target === "openchamber") return voice.fallback ? "OpenChamber local (fallback)" : "OpenChamber local";
+    return "Unavailable";
+  };
+  var renderVoice = () => {
+    const voice = state.voice;
+    const button2 = $("voice-refresh-button");
+    if (button2) button2.disabled = state.voiceLoading;
+    setText2("voice-sidecar", sidecarText(voice?.sidecar));
+    setText2("voice-sidecar-model", sidecarModelText(voice?.sidecar));
+    setText2("voice-target", voiceTargetText(voice));
+    setText2("voice-model", voice?.model || voice?.status?.activeModel || "\u2014");
+    const last = voice?.lastTranscript;
+    const meta = $("voice-last-meta");
+    const text = $("voice-last-text");
+    if (last?.text) {
+      show("voice-last-text", true);
+      if (text) text.textContent = last.text;
+      if (meta) {
+        const target = last.target === "sidecar" ? "GigaAM sidecar" : last.target === "openchamber" ? "OpenChamber" : last.target || "unknown";
+        const model = last.model || "unknown model";
+        const took = Number.isFinite(last.durationMs) ? `${last.durationMs} ms` : "duration unknown";
+        meta.textContent = `${relative(last.at)} \xB7 ${target} \xB7 ${model} \xB7 ${took}${last.truncated ? " \xB7 shortened" : ""}`;
+      }
+    } else {
+      show("voice-last-text", false);
+      if (text) text.textContent = "";
+      if (meta) meta.textContent = "No voice note transcribed since the service started.";
+    }
+    if (state.voiceError) setResult("voice-result", state.voiceError, true);
+    else if (voice?.error) setResult("voice-result", voice.error, true);
+    else setResult("voice-result", "");
+  };
+  var loadVoiceStatus = async () => {
+    if (state.voiceLoading || document.hidden) return;
+    state.voiceLoading = true;
+    renderVoice();
+    try {
+      const result = await request("GET", "/voice-status");
+      if (result.status === 200 && result.body.ok) {
+        state.voice = result.body.voice;
+        state.voiceError = null;
+      } else {
+        state.voice = null;
+        state.voiceError = result.body.error || `HTTP ${result.status}`;
+      }
+    } catch (error) {
+      state.voiceError = serviceError(error);
+    } finally {
+      state.voiceLoading = false;
+      renderVoice();
+    }
   };
   var renderLeadSessionsStatus = () => {
     const status = $("lead-sessions-status");
@@ -2534,10 +2605,12 @@ ${GUEST_UI_LOOK_CSS}`;
     $("lead-session").addEventListener("change", () => {
       state.leadSelectionTouched = true;
     });
+    $("voice-refresh-button").addEventListener("click", () => void loadVoiceStatus());
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
         void loadStatus();
         void loadSessions();
+        void loadVoiceStatus();
       }
     });
   };
@@ -2556,7 +2629,9 @@ ${GUEST_UI_LOOK_CSS}`;
   bind();
   void refreshServiceState().then(() => loadStatus());
   void loadSessions();
+  void loadVoiceStatus();
   setInterval(() => void loadStatus(), 3e3);
   setInterval(() => void loadSessions(), 3e4);
+  setInterval(() => void loadVoiceStatus(), 3e4);
   setInterval(() => updateExpiry(), 1e3);
 })();

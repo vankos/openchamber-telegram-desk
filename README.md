@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.7.1. The design and the SDK constraints are in
+Status: v1.8.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 217 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 223 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -48,9 +48,15 @@ requested.
   it with ffmpeg and transcribes it with OpenChamber's **local** dictation using the model
   selected in **Settings → Voice** (Whisper, Parakeet, …), or with the GigaAM v3 sidecar
   when `VOICE_STT_URL` is configured. The transcript goes to the bound lead and is
-  acknowledged with a short preview. No audio is stored and no external speech service is
-  used. A missing ffmpeg, a missing or still-downloading model, silence and timeouts produce
-  a clear reply instead of a crash; a sidecar failure falls back to OpenChamber.
+  acknowledged with a short preview. No audio is written to disk and no external speech
+  service is used. A missing ffmpeg, a missing or still-downloading model, silence and
+  timeouts produce a clear reply instead of a crash; a sidecar failure falls back to
+  OpenChamber.
+- **Voice / STT status.** The panel shows the sidecar health (`VOICE_STT_URL`, or the
+  default `http://127.0.0.1:8077`), its model, uptime or down reason, the active target
+  (GigaAM sidecar or OpenChamber local) and model, plus the last transcript with its time,
+  model/target and duration. The last transcript is kept in memory only, capped at 1,000
+  characters and cleared on restart.
 - **Photo messages.** A photo or image document in an allowed chat is stored in a bounded
   temp file under the service data dir and sent to the bound lead as a real image attachment
   through OpenChamber's app prompt API, with the caption or a short default. Album items are
@@ -230,10 +236,20 @@ dictation protocol. Keep it on loopback; it has no authentication. `VOICE_STT_UR
 by the Telegram Desk service, so set it in the environment that starts OpenChamber and
 restart the service. Without it, OpenChamber remains the target.
 
-Voice notes and their transcripts are not stored. The audio buffer lives only for the
-request. The settings, dictation status and WebSocket calls are loopback; no external speech
-service is used. `FFMPEG_PATH` overrides the ffmpeg binary, and the WebSocket client is the
-runtime's global one (Node 22+); an older runtime gets a clear unavailable reply.
+**Voice / STT card.** The panel card calls the bearer-protected `GET /voice-status` and
+shows the sidecar health (the `VOICE_STT_URL` host, or the default
+`http://127.0.0.1:8077`), its model and uptime or down reason, the active target
+(GigaAM sidecar or OpenChamber local) and model, and the last transcript with its time,
+model/target and duration. An unconfigured sidecar is reported as “not configured” even
+when the default port answers. The card loads on open, on visibility, every 30 seconds and
+with **Refresh**. The sidecar URL and health are local-only; no bot token or secret is
+returned.
+
+Voice notes and their audio are not written to disk. The last transcript is kept only in
+memory for the panel, capped at 1,000 characters, and clears on a service restart. The
+settings, dictation status and WebSocket calls are loopback; no external speech service is
+used. `FFMPEG_PATH` overrides the ffmpeg binary, and the WebSocket client is the runtime's
+global one (Node 22+); an older runtime gets a clear unavailable reply.
 
 ## Photos
 
@@ -462,7 +478,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (217 tests)
+npm test          # node:test unit + smoke tests (223 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

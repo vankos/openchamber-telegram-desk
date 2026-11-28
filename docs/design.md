@@ -480,6 +480,27 @@ also stores the shown session ids in `lastSessionLists` for the deletion cleanup
 view is command-only: it does not register session events, alter the lead binding or push
 anything. `/digest` remains lead-scoped, and event cards stay lead-only.
 
+### 4.10 Voice status card
+
+```
+GET /voice-status (bearer) ── voice.statusInfo()
+        │
+        ├─ GET <sidecar>/health            configured URL or 127.0.0.1:8077
+        │    └─ up, model, uptime, latency, down reason
+        ├─ resolve target                  sidecar status or OpenChamber selected model
+        │    └─ sidecar down ── OpenChamber fallback (VOICE_STT_URL only)
+        └─ last transcript                 in memory: text (≤1000), at, model, target, duration
+```
+
+The panel **Voice / STT** card refreshes on open, on visibility, every 30 seconds and with
+its **Refresh** button. It shows the sidecar state (including `configured: false` when
+`VOICE_STT_URL` is unset, while still probing the default port), the sidecar model and
+uptime or down reason, the active target and model, and the last transcript. The transcript
+is captured inside `voice.transcribe()` after a successful note, truncated to 1,000
+characters and kept only in memory; it is never written to state or disk and clears on
+restart. The route is bearer-protected and returns no bot token or secret; the sidecar URL
+is redacted of userinfo before display.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.

@@ -64,7 +64,7 @@ const makeTelegram = ({ file = { file_path: 'voice/file_1.oga' }, audio = Buffer
   };
 };
 
-const makeSocketClass = (mode = 'ok') => {
+const makeSocketClass = (mode = 'ok', finalText = 'hello from voice') => {
   const instances = [];
   class FakeWebSocket {
     constructor(url) {
@@ -94,7 +94,7 @@ const makeSocketClass = (mode = 'ok') => {
         queueMicrotask(() => this.dispatch('message', { data: JSON.stringify(reply) }));
       }
       if (message.type === 'finish') {
-        const final = { type: 'final', dictationId: message.dictationId, text: 'hello from voice' };
+        const final = { type: 'final', dictationId: message.dictationId, text: finalText };
         queueMicrotask(() => this.dispatch('message', { data: JSON.stringify(final) }));
       }
     }
@@ -381,4 +381,132 @@ test('a failed settings read still uses the default local model', async () => {
   const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
   assert.equal(text, 'hello from voice');
   assert.equal(sockets.instances[0].sent[0].options.localModel, 'parakeet-ultra-int8');
+});
+
+test('voice status reports sidecar health, target and no transcript', async () => {
+  const fetchImpl = async (url) => {
+    if (url === `${SIDECAR}/health`) {
+      return jsonResponse({
+        status: 'ok',
+        model: 'gigaam-v3-e2e-rnnt',
+        description: 'GigaAM v3 E2E RNN-T',
+        uptimeSeconds: 42,
+      });
+    }
+    if (url === `${SIDECAR}/api/dictation/status?provider=local`) return jsonResponse(GIGAAM);
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({ appBase: SIDECAR, fetchImpl });
+
+  const info = await transcriber.statusInfo();
+  assert.equal(info.sidecar.configured, true);
+  assert.equal(info.sidecar.up, true);
+  assert.equal(info.sidecar.model, 'gigaam-v3-e2e-rnnt');
+  assert.equal(info.sidecar.uptimeSeconds, 42);
+  assert.equal(info.sidecar.healthUrl, `${SIDECAR}/health`);
+  assert.equal(info.target, 'sidecar');
+  assert.equal(info.targetLabel, 'GigaAM sidecar');
+  assert.equal(info.model, 'gigaam-v3-e2e-rnnt');
+  assert.equal(info.fallback, false);
+  assert.equal(info.lastTranscript, null);
+});
+
+test('voice status falls back when the configured sidecar is down', async () => {
+  const fetchImpl = async (url) => {
+    if (url.startsWith(SIDECAR)) throw new Error('sidecar is down');
+    if (url === `${APP}/api/config/settings`) {
+      return jsonResponse({ sttLocalModel: 'whisper-large-v3-turbo-int8' });
+    }
+    if (url === `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`) {
+      return jsonResponse(WHISPER);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({
+    appBase: SIDECAR,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fallbackToApp: true,
+    fetchImpl,
+  });
+
+  const info = await transcriber.statusInfo();
+  assert.equal(info.sidecar.configured, true);
+  assert.equal(info.sidecar.up, false);
+  assert.match(info.sidecar.error, /down/);
+  assert.equal(info.target, 'openchamber');
+  assert.equal(info.targetLabel, 'OpenChamber local');
+  assert.equal(info.fallback, true);
+  assert.equal(info.model, 'whisper-large-v3-turbo-int8');
+});
+
+test('voice status probes the default sidecar without configuring it', async () => {
+  const fetchImpl = async (url) => {
+    if (url === 'http://127.0.0.1:8077/health') {
+      return jsonResponse({ status: 'ok', model: 'gigaam-v3-e2e-rnnt', uptimeSeconds: 3 });
+    }
+    if (url === `${APP}/api/config/settings`) {
+      return jsonResponse({ sttLocalModel: 'whisper-large-v3-turbo-int8' });
+    }
+    if (url === `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`) {
+      return jsonResponse(WHISPER);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({
+    appBase: null,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fetchImpl,
+  });
+
+  const info = await transcriber.statusInfo();
+  assert.equal(info.sidecar.configured, false);
+  assert.equal(info.sidecar.up, true);
+  assert.equal(info.sidecar.model, 'gigaam-v3-e2e-rnnt');
+  assert.equal(info.target, 'openchamber');
+  assert.equal(info.fallback, false);
+  assert.equal(info.model, 'whisper-large-v3-turbo-int8');
+});
+
+test('voice status returns the last transcript after a note', async () => {
+  const fetchImpl = async (url) => {
+    if (url === `${SIDECAR}/health`) return jsonResponse({ status: 'ok', model: 'gigaam-v3-e2e-rnnt' });
+    if (url === `${SIDECAR}/api/dictation/status?provider=local`) return jsonResponse(GIGAAM);
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({ appBase: SIDECAR, fetchImpl });
+
+  let info = await transcriber.statusInfo();
+  assert.equal(info.lastTranscript, null);
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+
+  info = await transcriber.statusInfo();
+  assert.equal(info.lastTranscript.text, 'hello from voice');
+  assert.equal(info.lastTranscript.chars, 16);
+  assert.equal(info.lastTranscript.truncated, false);
+  assert.equal(info.lastTranscript.model, 'gigaam-v3-e2e-rnnt');
+  assert.equal(info.lastTranscript.target, 'sidecar');
+  assert.equal(info.lastTranscript.at, 0x1234);
+  assert.equal(info.lastTranscript.durationMs, 0);
+});
+
+test('the last transcript is bounded for the panel', async () => {
+  const longText = 'ж'.repeat(1500);
+  const fetchImpl = async (url) => {
+    if (url === `${SIDECAR}/health`) return jsonResponse({ status: 'ok', model: 'gigaam-v3-e2e-rnnt' });
+    if (url === `${SIDECAR}/api/dictation/status?provider=local`) return jsonResponse(GIGAAM);
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({
+    appBase: SIDECAR,
+    sockets: makeSocketClass('ok', longText),
+    fetchImpl,
+  });
+
+  await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  const info = await transcriber.statusInfo();
+  assert.equal(info.lastTranscript.chars, 1500);
+  assert.equal(info.lastTranscript.truncated, true);
+  assert.equal(info.lastTranscript.text.length, 1000);
+  assert.ok(info.lastTranscript.text.endsWith('…'));
 });

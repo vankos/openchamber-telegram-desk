@@ -422,6 +422,28 @@ body {
   color: var(--td-warning);
 }
 
+.voice-block {
+  margin-top: 10px;
+  padding-top: 10px;
+  border-top: 1px solid var(--td-border);
+}
+
+.voice-block h3 {
+  margin-bottom: 4px;
+}
+
+.voice-text {
+  margin: 4px 0 0;
+  padding: 8px;
+  border-radius: 8px;
+  background: color-mix(in oklab, var(--td-muted) 70%, transparent);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 160px;
+  overflow: auto;
+  font-size: 12px;
+}
+
 .foot {
   display: flex;
   justify-content: space-between;

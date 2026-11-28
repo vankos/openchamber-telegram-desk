@@ -81,7 +81,7 @@ const makeCc = () => {
   };
 };
 
-const createHarness = async (dataDir, { photoOverride = null } = {}) => {
+const createHarness = async (dataDir, { photoOverride = null, voiceOverride = null } = {}) => {
   const logs = [];
   const stream = { write: (line) => logs.push(line) };
   const logger = createLogger({ stream, clock: () => 1_000 });
@@ -142,6 +142,7 @@ const createHarness = async (dataDir, { photoOverride = null } = {}) => {
     telegramOverride: telegram,
     ccOverride: cc,
     photoOverride,
+    voiceOverride,
   });
   const { port } = await service.start();
   await service.refreshSettings({ force: true });
@@ -416,6 +417,57 @@ test('a non-lead session event stays gated after menu use', async () => {
     assert.equal(result.ignored, true);
     assert.equal(h.sent.length, before);
     assert.equal(h.service.outbox.size, 0);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('/voice-status is bearer-protected and returns the voice card', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-voice-status-'));
+  const voiceOverride = {
+    async statusInfo() {
+      return {
+        sidecar: {
+          configured: true,
+          url: 'http://127.0.0.1:8077',
+          healthUrl: 'http://127.0.0.1:8077/health',
+          up: true,
+          model: 'gigaam-v3-e2e-rnnt',
+          uptimeSeconds: 12,
+          latencyMs: 3,
+        },
+        target: 'sidecar',
+        targetLabel: 'GigaAM sidecar',
+        model: 'gigaam-v3-e2e-rnnt',
+        fallback: false,
+        status: { available: true, activeModel: 'gigaam-v3-e2e-rnnt' },
+        lastTranscript: {
+          text: 'hello from voice',
+          chars: 15,
+          truncated: false,
+          at: 1_000,
+          model: 'gigaam-v3-e2e-rnnt',
+          target: 'sidecar',
+          durationMs: 250,
+        },
+      };
+    },
+  };
+  const h = await createHarness(dir, { voiceOverride });
+  try {
+    const base = `http://127.0.0.1:${h.port}/voice-status`;
+    const unauthorized = await fetch(base);
+    assert.equal(unauthorized.status, 401);
+
+    const response = await fetch(base, { headers: { Authorization: `Bearer ${SERVICE_TOKEN}` } });
+    assert.equal(response.status, 200);
+    const body = await response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.voice.target, 'sidecar');
+    assert.equal(body.voice.sidecar.up, true);
+    assert.equal(body.voice.model, 'gigaam-v3-e2e-rnnt');
+    assert.equal(body.voice.lastTranscript.text, 'hello from voice');
   } finally {
     await h.service.stop();
     await fs.rm(dir, { recursive: true, force: true });

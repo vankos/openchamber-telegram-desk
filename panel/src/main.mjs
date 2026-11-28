@@ -20,6 +20,9 @@ const state = {
   pairResult: '',
   notifyResult: '',
   leadResult: '',
+  voice: null,
+  voiceError: null,
+  voiceLoading: false,
   lastLoadedAt: 0,
 };
 
@@ -230,6 +233,83 @@ const renderNotify = (status) => {
   if (select.value !== preferences.notifyMode) select.value = preferences.notifyMode;
   const source = preferences.override ? 'set here' : `from settings: ${preferences.setting}`;
   setText('notify-hint', `Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. The default is all. Current value: ${source}.`);
+};
+
+const sidecarText = (sidecar) => {
+  if (!sidecar) return '—';
+  const stateText = sidecar.configured
+    ? (sidecar.up ? 'up' : 'down')
+    : (sidecar.up ? 'not configured · default up' : 'not configured');
+  const latency = Number.isFinite(sidecar.latencyMs) ? ` · ${sidecar.latencyMs} ms` : '';
+  return `${stateText}${latency}${sidecar.url ? ` · ${sidecar.url}` : ''}`;
+};
+
+const sidecarModelText = (sidecar) => {
+  if (!sidecar) return '—';
+  if (!sidecar.up) return sidecar.error || 'unavailable';
+  const model = sidecar.model || 'no model reported';
+  const uptime = Number.isFinite(sidecar.uptimeSeconds) ? ` · up ${duration(sidecar.uptimeSeconds * 1000)}` : '';
+  return `${model}${uptime}`;
+};
+
+const voiceTargetText = (voice) => {
+  if (!voice) return '—';
+  if (voice.target === 'sidecar') return 'GigaAM sidecar';
+  if (voice.target === 'openchamber') return voice.fallback ? 'OpenChamber local (fallback)' : 'OpenChamber local';
+  return 'Unavailable';
+};
+
+const renderVoice = () => {
+  const voice = state.voice;
+  const button = $('voice-refresh-button');
+  if (button) button.disabled = state.voiceLoading;
+  setText('voice-sidecar', sidecarText(voice?.sidecar));
+  setText('voice-sidecar-model', sidecarModelText(voice?.sidecar));
+  setText('voice-target', voiceTargetText(voice));
+  setText('voice-model', voice?.model || voice?.status?.activeModel || '—');
+  const last = voice?.lastTranscript;
+  const meta = $('voice-last-meta');
+  const text = $('voice-last-text');
+  if (last?.text) {
+    show('voice-last-text', true);
+    if (text) text.textContent = last.text;
+    if (meta) {
+      const target = last.target === 'sidecar' ? 'GigaAM sidecar'
+        : last.target === 'openchamber' ? 'OpenChamber' : (last.target || 'unknown');
+      const model = last.model || 'unknown model';
+      const took = Number.isFinite(last.durationMs) ? `${last.durationMs} ms` : 'duration unknown';
+      meta.textContent = `${relative(last.at)} · ${target} · ${model} · ${took}${last.truncated ? ' · shortened' : ''}`;
+    }
+  } else {
+    show('voice-last-text', false);
+    if (text) text.textContent = '';
+    if (meta) meta.textContent = 'No voice note transcribed since the service started.';
+  }
+  if (state.voiceError) setResult('voice-result', state.voiceError, true);
+  else if (voice?.error) setResult('voice-result', voice.error, true);
+  else setResult('voice-result', '');
+};
+
+const loadVoiceStatus = async () => {
+  if (state.voiceLoading || document.hidden) return;
+  state.voiceLoading = true;
+  renderVoice();
+  try {
+    const result = await request('GET', '/voice-status');
+    if (result.status === 200 && result.body.ok) {
+      state.voice = result.body.voice;
+      state.voiceError = null;
+    } else {
+      state.voice = null;
+      state.voiceError = result.body.error || `HTTP ${result.status}`;
+    }
+  } catch (error) {
+    // Keep the last good card while the host is busy; the next refresh retries.
+    state.voiceError = serviceError(error);
+  } finally {
+    state.voiceLoading = false;
+    renderVoice();
+  }
 };
 
 const renderLeadSessionsStatus = () => {
@@ -581,10 +661,12 @@ const bind = () => {
   $('lead-clear-button').addEventListener('click', () => void clearLead());
   $('lead-retry-button').addEventListener('click', () => void loadSessions());
   $('lead-session').addEventListener('change', () => { state.leadSelectionTouched = true; });
+  $('voice-refresh-button').addEventListener('click', () => void loadVoiceStatus());
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       void loadStatus();
       void loadSessions();
+      void loadVoiceStatus();
     }
   });
 };
@@ -607,6 +689,8 @@ if (typeof host.onServiceEvent === 'function') {
 bind();
 void refreshServiceState().then(() => loadStatus());
 void loadSessions();
+void loadVoiceStatus();
 setInterval(() => void loadStatus(), 3000);
 setInterval(() => void loadSessions(), 30_000);
+setInterval(() => void loadVoiceStatus(), 30_000);
 setInterval(() => updateExpiry(), 1000);

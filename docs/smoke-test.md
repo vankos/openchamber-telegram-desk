@@ -136,6 +136,20 @@ If the agent opens an answerable page:
 7. Switch to `all`; finish a session that was never touched from Telegram; expected: a
    notice.
 
+### Voice / STT panel
+
+1. Open the panel's **Voice / STT** card and press **Refresh**.
+2. Expected: the sidecar line says up or down with its URL; without `VOICE_STT_URL` it says
+   “not configured” even when the default `127.0.0.1:8077` answers. The sidecar model and
+   uptime (or down reason), the active target (GigaAM sidecar or OpenChamber local), the
+   active model (for example `whisper-large-v3-turbo-int8`) are shown.
+3. With no voice note since the service started, expected: “No voice note transcribed
+   since the service started.”
+4. Send a voice note with a lead set, then press **Refresh**. Expected: the last transcript
+   text, time, model/target and duration. The text is capped at 1,000 characters; no audio
+   or transcript is written to disk. Restart the service; expected: the no-transcript state
+   returns.
+
 ## 5. Commands
 
 - `/new summarize the open TODOs` — expected: “New session started” with its id and project

@@ -108,6 +108,25 @@
 
       <section class="card">
         <div class="card-head">
+          <h2>Voice / STT</h2>
+          <button id="voice-refresh-button" class="btn" type="button">Refresh</button>
+        </div>
+        <dl class="facts">
+          <div><dt>Sidecar</dt><dd id="voice-sidecar">—</dd></div>
+          <div><dt>Sidecar model</dt><dd id="voice-sidecar-model">—</dd></div>
+          <div><dt>Active target</dt><dd id="voice-target">—</dd></div>
+          <div><dt>Active model</dt><dd id="voice-model">—</dd></div>
+        </dl>
+        <div class="voice-block">
+          <h3>Last transcript</h3>
+          <p id="voice-last-meta" class="muted small">No voice note transcribed since the service started.</p>
+          <p id="voice-last-text" class="voice-text hidden"></p>
+        </div>
+        <p id="voice-result" class="result hidden" aria-live="polite"></p>
+      </section>
+
+      <section class="card">
+        <div class="card-head">
           <h2>Recent events</h2>
           <span id="event-count" class="muted small"></span>
         </div>

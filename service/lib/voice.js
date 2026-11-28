@@ -12,7 +12,10 @@ const MAX_PCM_SECONDS = 10 * 60;
 const DEFAULT_MAX_VOICE_BYTES = 20 * 1024 * 1024;
 const CHUNK_BYTES = 64 * 1024;
 const STATUS_TIMEOUT_MS = 5_000;
+const HEALTH_TIMEOUT_MS = 2_000;
 const FINAL_TIMEOUT_MS = 120_000;
+const DEFAULT_SIDECAR_URL = 'http://127.0.0.1:8077';
+const LAST_TRANSCRIPT_CHARS = 1_000;
 
 class VoiceError extends Error {
   constructor(message, code = 'VOICE_FAILED') {
@@ -148,13 +151,28 @@ const createVoiceTranscriber = ({
   chunkBytes = CHUNK_BYTES,
   finalTimeoutMs = FINAL_TIMEOUT_MS,
   statusTimeoutMs = STATUS_TIMEOUT_MS,
+  healthTimeoutMs = HEALTH_TIMEOUT_MS,
 } = {}) => {
   const configuredBase = trim(appBase);
   const configuredModel = trim(localModel);
   let discovered = null;
+  let lastTranscript = null;
   const discoveredBase = () => {
     if (discovered === null) discovered = discoverAppBases({ env });
     return discovered[0] ?? null;
+  };
+
+  const sidecarConfigured = () => Boolean(configuredBase || trim(env.VOICE_STT_URL));
+  const sidecarBase = () => (configuredBase || trim(env.VOICE_STT_URL) || DEFAULT_SIDECAR_URL).replace(/\/+$/, '');
+  const displayUrl = (value) => {
+    try {
+      const parsed = new URL(value);
+      parsed.username = '';
+      parsed.password = '';
+      return parsed.toString().replace(/\/+$/, '');
+    } catch {
+      return String(value ?? '');
+    }
   };
 
   const statusUrl = (origin, model) => {
@@ -216,6 +234,7 @@ const createVoiceTranscriber = ({
     const status = await fetchStatus(origin, model);
     return {
       origin,
+      target: 'openchamber',
       status,
       model: pickModel(status, model),
     };
@@ -236,6 +255,7 @@ const createVoiceTranscriber = ({
       if (status?.available === true) {
         return {
           origin: configuredBase,
+          target: 'sidecar',
           status,
           model: trim(configuredModel) || trim(status.activeModel) || null,
         };
@@ -263,6 +283,95 @@ const createVoiceTranscriber = ({
   };
 
   const status = async () => (await resolveTarget()).status;
+
+  const sidecarHealth = async () => {
+    const base = sidecarBase();
+    const url = displayUrl(base);
+    const healthUrl = `${url}/health`;
+    const configured = sidecarConfigured();
+    const startedAt = clock();
+    try {
+      const response = await fetchImpl(healthUrl, {
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(healthTimeoutMs),
+      });
+      const latencyMs = Math.max(0, clock() - startedAt);
+      if (!response.ok) {
+        return { configured, url, healthUrl, up: false, latencyMs, error: `HTTP ${response.status}` };
+      }
+      let body = null;
+      try { body = await response.json(); } catch { body = null; }
+      const reported = trim(body?.status);
+      return {
+        configured,
+        url,
+        healthUrl,
+        up: reported === 'ok' || reported === '',
+        status: reported || null,
+        model: trim(body?.model) || null,
+        description: trim(body?.description) || null,
+        uptimeSeconds: Number.isFinite(Number(body?.uptimeSeconds)) ? Number(body.uptimeSeconds) : null,
+        latencyMs,
+        error: null,
+      };
+    } catch (error) {
+      return {
+        configured,
+        url,
+        healthUrl,
+        up: false,
+        latencyMs: Math.max(0, clock() - startedAt),
+        error: redactString(error?.message || 'The sidecar did not answer.'),
+      };
+    }
+  };
+
+  const statusInfo = async () => {
+    const sidecar = await sidecarHealth();
+    let target = null;
+    let status = null;
+    let model = null;
+    let error = null;
+    try {
+      if (sidecar.configured && sidecar.up === false) {
+        if (!fallbackToApp) {
+          throw new VoiceError(sidecar.error || 'The voice sidecar is down.', 'VOICE_STT_UNAVAILABLE');
+        }
+        const fallback = discoveredBase();
+        if (!fallback || fallback === configuredBase) {
+          throw new VoiceError(sidecar.error || 'The voice sidecar is down.', 'VOICE_STT_UNAVAILABLE');
+        }
+        logger?.warn?.('Voice sidecar is down; voice status uses OpenChamber', { code: sidecar.error ?? null });
+        const resolved = await resolveAppTarget(fallback);
+        target = resolved.target;
+        status = resolved.status;
+        model = resolved.model;
+      } else {
+        const resolved = await resolveTarget();
+        target = resolved.target;
+        status = resolved.status;
+        model = resolved.model;
+      }
+    } catch (failure) {
+      error = redactString(failure?.message || 'Voice status is unavailable.');
+    }
+    return {
+      sidecar,
+      target: target ?? 'unavailable',
+      targetLabel: target === 'sidecar' ? 'GigaAM sidecar'
+        : target === 'openchamber' ? 'OpenChamber local' : 'Unavailable',
+      model: model ?? null,
+      fallback: Boolean(target === 'openchamber' && sidecar.configured),
+      status: status ? {
+        available: status.available === true,
+        provider: status.provider ?? null,
+        activeModel: trim(status.activeModel) || null,
+        reasonCode: status.reasonCode ?? null,
+      } : null,
+      error,
+      lastTranscript: lastTranscript ? { ...lastTranscript } : null,
+    };
+  };
 
   const transcribePcm = (pcm, { origin, localModel = null } = {}) => new Promise((resolve, reject) => {
     if (typeof WebSocketImpl !== 'function') {
@@ -353,6 +462,7 @@ const createVoiceTranscriber = ({
     if (!telegram || typeof telegram.getFile !== 'function' || typeof telegram.downloadFile !== 'function') {
       throw new VoiceError('Voice notes are not configured.', 'VOICE_UNAVAILABLE');
     }
+    const startedAt = clock();
     const target = await resolveTarget();
     if (target.status?.available !== true) throw unavailable(target.status);
 
@@ -396,12 +506,26 @@ const createVoiceTranscriber = ({
     });
     const clean = String(text ?? '').trim();
     if (!clean) throw new VoiceError('No speech was recognized in that voice note.', 'VOICE_NO_SPEECH');
+    const finishedAt = clock();
+    const bounded = clean.length > LAST_TRANSCRIPT_CHARS
+      ? `${clean.slice(0, LAST_TRANSCRIPT_CHARS - 1)}…`
+      : clean;
+    lastTranscript = {
+      text: bounded,
+      chars: clean.length,
+      truncated: bounded.length < clean.length,
+      at: finishedAt,
+      model: target.model,
+      target: target.target,
+      durationMs: Math.max(0, finishedAt - startedAt),
+    };
     logger?.debug?.('Voice note transcribed', { bytes: pcm.length, chars: clean.length, model: target.model });
     return clean;
   };
 
   return {
     status,
+    statusInfo,
     transcribe,
   };
 };
@@ -411,5 +535,7 @@ module.exports = {
   createVoiceTranscriber,
   decodeWithFfmpeg,
   DEFAULT_MAX_VOICE_BYTES,
+  DEFAULT_SIDECAR_URL,
+  LAST_TRANSCRIPT_CHARS,
   PCM_FORMAT,
 };
