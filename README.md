@@ -108,6 +108,7 @@ secret and do not sync or commit it.
 | `/sessions` | Recent sessions with indexes, IDs, projects and relative update time; only the lead when one is set |
 | `/new <task>` | Start a new session with `sessions.start` and send the task; blocked when a lead is set |
 | `/send <session> <text>` | Send a message with `sessions.send`; `/send <text>` sends to the lead |
+| Plain text (no command, not a reply) | Send it to the Telegram lead with `sessions.send`; without a lead, the same short no-target hint as before |
 | `/stop [session]` | Stop the running turn with `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
 | `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, pulse, ledger, find, away, policy) |
@@ -144,7 +145,8 @@ Telegram lead**. The service checks that the session exists and is top-level bef
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,
   forms, permissions or queued messages;
 - `/status`, `/sessions`, `/send`, `/stop` and `/digest` target the lead; `/new` explains
-  that the task should be sent to the lead;
+  that the task should be sent to the lead; plain text that is not a command or a reply goes
+  to the lead too;
 - `/cc` and its buttons still work because they are user-initiated; they never create
   session-event cards and never bypass lead-only event delivery;
 - a reply to any bot message goes to the lead; cards from other sessions close as stale and
@@ -180,12 +182,19 @@ create session-event cards, and session-event delivery stays lead-only.
 |---|---|---|
 | **Now** | Open questions and permissions | Permission **Allow once** / **Deny** (`POST /api/inbox/:id/answer`), simple form option answers (`values`), page questions as a real text reply (`{text}`), **Snooze 15m** (`/api/inbox/:id/snooze`) |
 | **Queue** | Queue counters and tasks | **Pause** / **Resume** (`/api/queue/pause`, `/resume`), **Approve** (`/api/tasks/:id/approve`), **Retry** (`/api/tasks/:id/retry`), **Cancel** with confirmation (`/api/tasks/:id/cancel`) |
-| **Crew** | Workers, status, load and last report | **Pause** / **Resume**, **Report**, **Remove** with confirmation (`DELETE /api/crew/workers/:id`). Remove is registry-only and never deletes a worker session; busy workers offer a second, explicit force-remove confirmation. |
+| **Crew** | Workers, status, load and last report | **Open** opens the worker's chat at `<app>/?session=<id>` (`url` button) when the app address is known, with **Copy id** on the worker card for a phone or another machine; without an address the button is **Copy id** (`copy_text`). A deleted worker session gets no button. **Pause** / **Resume**, **Report**, **Remove** with confirmation (`DELETE /api/crew/workers/:id`). Remove is registry-only and never deletes a worker session; busy workers offer a second, explicit force-remove confirmation. |
 | **Pulse** | Watchdog alerts | **Stop** with confirmation, **Retry**, **Send** (text prompt), **Snooze 15m**, **Resolve** (`/api/pulse/action`, `/resolve`, `/snooze`) |
 | **Ledger** | Recent ledger events, 8 per page with **Next** / **Previous** | Read-only; **Search** uses a reply prompt and `/api/ledger?q=` |
 | **Find** | Grouped top results across sessions, inbox, tasks and ledger | Read-only; **Search** uses a reply prompt. Sessions come from `/api/search`, inbox/tasks are filtered locally from `/api/inbox` and `/api/tasks`, and ledger uses `/api/ledger?q=`; a failed source is labelled while the others still render |
 | **Away** | Away state and open counts | **Go away** (`POST /api/away`), **Back** (`POST /api/away/back`) |
 | **Policy** | Rules list | Read-only, so the Telegram surface cannot change policy |
+
+A worker's **Open** uses the app origin discovered for the CC client and appends
+`/?session=<sessionId>`, which the OpenChamber web UI resolves to that chat. When the origin is
+missing or not `http(s)`, or the worker session was deleted, no URL is rendered: the button
+copies the session id instead, so a dead address is never offered. Like the question card's
+**Open OpenChamber**, a loopback origin opens only on the machine running OpenChamber; from
+another device use the **Copy id** button on the worker card.
 
 Every Telegram button carries `td1:m:<opaque-ref>` (well under 64 bytes). The ref maps in
 service state to the screen and, for an action, its parameter object. Refs have a 30-minute

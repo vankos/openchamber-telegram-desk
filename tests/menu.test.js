@@ -594,6 +594,54 @@ test('crew force Remove is offered for a busy worker and cancels tasks in CC', a
   assert.deepEqual(h.calls.find((call) => call[0] === 'removeWorker'), ['removeWorker', 'wrk_paused', true]);
 });
 
+test('crew workers link to their session and a deleted session gets no link', async () => {
+  const h = await makeHarness({ appUrl: 'http://127.0.0.1:57123/' });
+  await h.open();
+  await h.pressScreen('crew');
+  const links = h.last().keyboard.flat().filter((button) => button.url);
+  assert.deepEqual(links.map((button) => button.url), [
+    'http://127.0.0.1:57123/?session=ses_w1',
+    'http://127.0.0.1:57123/?session=ses_w2',
+  ]);
+  assert.ok(links.every((button) => button.text === '↗ Open' && button.callback_data === undefined));
+
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Ada').callback_data).ref);
+  const detailLinks = h.last().keyboard.flat().filter((button) => button.url);
+  assert.deepEqual(detailLinks.map((button) => button.url), ['http://127.0.0.1:57123/?session=ses_w1']);
+  const detailCopies = h.last().keyboard.flat().filter((button) => button.copy_text);
+  assert.deepEqual(detailCopies.map((button) => button.copy_text.text), ['ses_w1']);
+
+  await h.pressScreen('crew');
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Cy').callback_data).ref);
+  assert.match(h.last().text, /session was deleted/);
+  assert.equal(h.last().keyboard.flat().filter((button) => button.url).length, 0);
+});
+
+test('crew session buttons copy the id when no app URL is known', async () => {
+  const h = await makeHarness();
+  await h.open();
+  await h.pressScreen('crew');
+  const copies = h.last().keyboard.flat().filter((button) => button.copy_text);
+  assert.deepEqual(copies.map((button) => button.copy_text.text), ['ses_w1', 'ses_w2']);
+  assert.ok(copies.every((button) => button.text.includes('Copy id')));
+  assert.ok(copies.every((button) => button.callback_data === undefined && button.url === undefined));
+
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Ada').callback_data).ref);
+  const detailCopies = h.last().keyboard.flat().filter((button) => button.copy_text);
+  assert.deepEqual(detailCopies.map((button) => button.copy_text.text), ['ses_w1']);
+});
+
+test('a non-http app address never becomes a session link', async () => {
+  const h = await makeHarness({ appUrl: 'file:///C:/openchamber' });
+  await h.open();
+  await h.pressScreen('crew');
+  assert.equal(h.last().keyboard.flat().filter((button) => button.url).length, 0);
+  assert.deepEqual(
+    h.last().keyboard.flat().filter((button) => button.copy_text).map((button) => button.copy_text.text),
+    ['ses_w1', 'ses_w2'],
+  );
+});
+
 test('pulse Stop is confirmed, Stop/Retry/Send/Snooze/Resolve map to real CC calls', async () => {
   const h = await makeHarness();
   await h.open();

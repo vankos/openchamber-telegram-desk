@@ -143,6 +143,9 @@ If the agent opens an answerable page:
   session.
 - `/send <id-prefix> another message` — expected: “Sent to …”.
 - `/stop 1` — expected: “Stopped …” when it was running, or “Nothing was running”.
+- With a lead set, send a plain message that is not a command and not a reply — expected:
+  “Sent to …” and the lead receives it. With no lead, the same message gets the “Reply to a
+  bot message …” hint and nothing is sent.
 - `/digest` — expected: busy/waiting/idle counts, pending answers and recent turns.
 - `/unpair` in a paired private chat — expected: removed from paired chats; if the settings
   allowlist still contains the ID, the response says it is still allowed.
@@ -163,9 +166,11 @@ Cancel, Remove or Stop unless you intend to change something.
 4. Press **Back**, then **Queue**. Expected: queue counters and tasks, with Pause/Resume.
    If a task is waiting for approval, open it; **Approve** is shown. Do not approve a real
    risky task.
-5. Press **Back**, then **Crew**. Expected: workers with status, load and last report; open
-   one. Expected: Pause/Resume, Report, Remove. Press **Remove** only to see the
-   confirmation; then press **Keep it**. Expected: the worker and its session are unchanged.
+5. Press **Back**, then **Crew**. Expected: workers with status, load and last report; each
+   live worker also has **Open** (opens that chat in OpenChamber), or **Copy id** when no app
+   address is known. Open one; expected: Open, Copy id, Pause/Resume, Report, Remove. A
+   deleted session has no Open/Copy button. Press **Remove** only to see the confirmation;
+   then press **Keep it**. Expected: the worker and its session are unchanged.
 6. Press **Back**, then **Pulse**. Expected: open alerts. Open one; expected: Stop, Retry,
    Send, Snooze 15m, Resolve. Press **Stop** only to see the confirmation, then **Keep it**;
    no turn is stopped.

@@ -338,6 +338,8 @@ menu engine ── GET /status through the app proxy (or CC loopback) ──► 
         │
         ├─ nav button: ref -> stored screen -> edit the same message
         ├─ action button: ref -> mark started -> CC request -> mark done -> edit
+        ├─ url button: discovered app origin + /?session=<id> (Crew Open)
+        ├─ copy button: copy_text carries the session id when no app URL is known
         ├─ destructive: ref -> confirm screen -> only the confirm ref carries the action
         ├─ text button: ref -> prompt screen -> bind chat:message -> next reply consumed
         └─ any failure: error card (Retry / Back / Close), no process crash

@@ -48,6 +48,32 @@ const prompt = (label, promptName, screen, back, params = {}) => nav(label, {
   back: back ?? screen,
 });
 const url = (label, href) => button(label, { type: 'url', url: href });
+const copy = (label, text) => button(label, { type: 'copy', text });
+
+// OpenChamber opens a chat with ?session=<id>. Only an http(s) address is a
+// real link; without one the button copies the id instead of pointing at a
+// dead URL.
+const sessionLink = (appUrl, sessionId) => {
+  const id = String(sessionId ?? '').trim();
+  if (!appUrl || !id) return null;
+  try {
+    const base = new URL(String(appUrl));
+    if (!['http:', 'https:'].includes(base.protocol)) return null;
+    const prefix = `${base.origin}${base.pathname.replace(/\/+$/, '')}`;
+    return `${prefix}/?session=${encodeURIComponent(id)}`;
+  } catch {
+    return null;
+  }
+};
+
+const workerSessionActions = (worker, appUrl) => {
+  if (!worker?.sessionId || worker.sessionState === 'deleted') return [];
+  const link = sessionLink(appUrl, worker.sessionId);
+  return [
+    ...(link ? [url('↗ Open', link)] : []),
+    copy('🆔 Copy id', worker.sessionId),
+  ];
+};
 
 const closeRow = () => [nav('✖ Close', { name: 'closed' })];
 const backRow = (screen = { name: 'main' }) => [nav('⬅ Back', screen), nav('🔄 Refresh', screen)];
@@ -312,7 +338,7 @@ const renderTask = ({ task, notice = null } = {}) => {
   return { ...result(lines), buttons: rows };
 };
 
-const renderCrew = ({ workers = [], summary = {}, notice = null } = {}) => {
+const renderCrew = ({ workers = [], summary = {}, notice = null, appUrl = null } = {}) => {
   const lines = [
     '👥 <b>Crew</b>',
     notice ? `<i>${escapeHtml(notice)}</i>` : null,
@@ -325,17 +351,19 @@ const renderCrew = ({ workers = [], summary = {}, notice = null } = {}) => {
     lines.push(`   ${number(load.active)} active · ${number(load.queued)} queued · ${number(load.done)} done`);
   }
   if (workers.length > CREW_LIMIT) lines.push(`<i>${workers.length - CREW_LIMIT} more in OpenChamber.</i>`);
-  const rows = workers.slice(0, CREW_LIMIT).map((worker) => [
-    nav(`${statusIcon(worker.status)} ${shortTitle(worker.name || worker.id)} · ${worker.status || 'idle'}`, {
+  const rows = workers.slice(0, CREW_LIMIT).map((worker) => {
+    const [open] = workerSessionActions(worker, appUrl);
+    const name = nav(`${statusIcon(worker.status)} ${shortTitle(worker.name || worker.id)} · ${worker.status || 'idle'}`, {
       name: 'worker',
       id: worker.id,
-    }),
-  ]);
+    });
+    return open ? [name, open] : [name];
+  });
   rows.push(backRow({ name: 'main' }), closeRow());
   return { ...result(lines), buttons: rows };
 };
 
-const renderWorker = ({ worker, notice = null } = {}) => {
+const renderWorker = ({ worker, notice = null, appUrl = null } = {}) => {
   if (!worker) {
     return renderError({
       title: 'Worker not found',
@@ -371,6 +399,8 @@ const renderWorker = ({ worker, notice = null } = {}) => {
     lines.push('', '<i>This worker session was deleted. Pause and resume are not available.</i>');
     rows.length = 0;
   }
+  const sessionActions = workerSessionActions(worker, appUrl);
+  if (sessionActions.length) rows.unshift(sessionActions);
   if (report) rows.push([nav('📄 Report', { name: 'report', id: worker.id })]);
   const busy = number(load.active) + number(load.queued) > 0;
   rows.push([
@@ -783,6 +813,11 @@ const createChamberMenu = ({
           if (item.target.url) built.push({ text: item.label, url: item.target.url });
           continue;
         }
+        if (item.target.type === 'copy') {
+          const value = String(item.target.text ?? '').slice(0, 256);
+          if (value) built.push({ text: item.label, copy_text: { text: value } });
+          continue;
+        }
         let ref = randomRef(10);
         while (store.getMenuRef(ref)) ref = randomRef(10);
         storeRef(ref, {
@@ -861,11 +896,17 @@ const createChamberMenu = ({
     }
     if (name === 'crew') {
       const data = await cc.workers();
-      return { render: renderCrew({ workers: data?.workers ?? [], summary: data?.summary ?? {}, notice }), screen: { name: 'crew' } };
+      return {
+        render: renderCrew({ workers: data?.workers ?? [], summary: data?.summary ?? {}, notice, appUrl }),
+        screen: { name: 'crew' },
+      };
     }
     if (name === 'worker') {
       const data = await cc.worker(screen.id);
-      return { render: renderWorker({ worker: data?.worker, notice }), screen: { name: 'worker', id: screen.id } };
+      return {
+        render: renderWorker({ worker: data?.worker, notice, appUrl }),
+        screen: { name: 'worker', id: screen.id },
+      };
     }
     if (name === 'report') {
       const data = await cc.worker(screen.id);

@@ -539,6 +539,14 @@ const createCommands = ({
     if (replyToMessageId) {
       return handleReply({ chatId, userId, replyToMessageId, text });
     }
+    // Plain text is a message to the bound lead: the user already chose the one
+    // session that speaks for the whole workspace. Without a lead there is no
+    // route, so the old hint stays.
+    const lead = leadSession();
+    if (lead.sessionId) {
+      const body = String(text ?? '').trim();
+      if (body) return sendWithLead(lead, body);
+    }
     return {
       ...reply(formatNoTarget()),
       quiet: false,

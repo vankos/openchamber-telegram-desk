@@ -305,6 +305,27 @@ test('unknown commands and plain text get a short help reply', async () => {
   assert.match(plain.text, /Reply to a bot message/);
 });
 
+test('plain text goes to the bound lead and keeps the hint when there is none', async () => {
+  const h = await makeHarness();
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+
+  const sent = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '  please continue  ', isPrivate: true, chatType: 'private',
+  });
+  assert.match(sent.text, /Sent to/);
+  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_2', 'please continue']);
+
+  h.store.clearLeadSession();
+  const before = h.hostCalls.filter((call) => call[0] === 'send').length;
+  const hint = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: 'hello', isPrivate: true, chatType: 'private',
+  });
+  assert.match(hint.text, /Reply to a bot message/);
+  assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, before);
+});
+
 test('a lead scopes /status, /sessions, /send and /stop', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
