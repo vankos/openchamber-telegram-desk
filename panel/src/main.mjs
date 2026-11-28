@@ -23,6 +23,8 @@ const state = {
   voice: null,
   voiceError: null,
   voiceLoading: false,
+  voiceConfigSaving: false,
+  voiceConfigDirty: false,
   lastLoadedAt: 0,
 };
 
@@ -259,14 +261,43 @@ const voiceTargetText = (voice) => {
   return 'Unavailable';
 };
 
+const voiceSourceText = (sidecar) => {
+  if (!sidecar) return '—';
+  if (sidecar.source === 'setting') return 'saved here';
+  if (sidecar.source === 'env') return 'VOICE_STT_URL';
+  if (sidecar.source === 'default') return 'default (not set)';
+  return sidecar.configured ? 'configured' : 'default (not set)';
+};
+
+const voiceConfigHint = (sidecar) => {
+  if (!sidecar) return 'The sidecar URL is saved by this extension; no env change or app restart is needed.';
+  if (sidecar.source === 'setting') return 'Saved here; it takes priority over VOICE_STT_URL. Clear it to go back to the env or the default.';
+  if (sidecar.source === 'env') return 'From VOICE_STT_URL. Save a URL here to override it without changing the environment.';
+  return 'No URL set, so voice notes use OpenChamber local. Save one to send them to the GigaAM sidecar.';
+};
+
 const renderVoice = () => {
   const voice = state.voice;
+  const sidecar = voice?.sidecar;
   const button = $('voice-refresh-button');
   if (button) button.disabled = state.voiceLoading;
-  setText('voice-sidecar', sidecarText(voice?.sidecar));
-  setText('voice-sidecar-model', sidecarModelText(voice?.sidecar));
+  setText('voice-sidecar', sidecarText(sidecar));
+  setText('voice-source', voiceSourceText(sidecar));
+  setText('voice-sidecar-model', sidecarModelText(sidecar));
   setText('voice-target', voiceTargetText(voice));
   setText('voice-model', voice?.model || voice?.status?.activeModel || '—');
+  const input = $('voice-sidecar-url');
+  if (input) {
+    input.disabled = state.voiceConfigSaving;
+    if (document.activeElement !== input && !state.voiceConfigDirty) {
+      input.value = sidecar && sidecar.source !== 'default' ? sidecar.url : '';
+    }
+  }
+  const save = $('voice-save-button');
+  if (save) save.disabled = state.voiceConfigSaving;
+  const clear = $('voice-clear-button');
+  if (clear) clear.disabled = state.voiceConfigSaving;
+  setText('voice-config-hint', voiceConfigHint(sidecar));
   const last = voice?.lastTranscript;
   const meta = $('voice-last-meta');
   const text = $('voice-last-text');
@@ -308,6 +339,31 @@ const loadVoiceStatus = async () => {
     state.voiceError = serviceError(error);
   } finally {
     state.voiceLoading = false;
+    renderVoice();
+  }
+};
+
+const saveVoiceConfig = async (url) => {
+  if (state.voiceConfigSaving) return;
+  state.voiceConfigSaving = true;
+  setResult('voice-config-result', 'Saving…');
+  renderVoice();
+  try {
+    const result = await request('POST', '/voice-config', { url });
+    if (result.status === 200 && result.body.ok) {
+      if (result.body.voice) state.voice = result.body.voice;
+      state.voiceError = null;
+      state.voiceConfigDirty = false;
+      setResult('voice-config-result', url
+        ? 'Saved. Voice notes use this sidecar; Clear returns to the env or the default.'
+        : 'Cleared. Using VOICE_STT_URL or the default URL.');
+    } else {
+      setResult('voice-config-result', result.body.error || `HTTP ${result.status}`, true);
+    }
+  } catch (error) {
+    setResult('voice-config-result', serviceError(error), true);
+  } finally {
+    state.voiceConfigSaving = false;
     renderVoice();
   }
 };
@@ -662,6 +718,26 @@ const bind = () => {
   $('lead-retry-button').addEventListener('click', () => void loadSessions());
   $('lead-session').addEventListener('change', () => { state.leadSelectionTouched = true; });
   $('voice-refresh-button').addEventListener('click', () => void loadVoiceStatus());
+  // The guest panel is a sandboxed iframe without allow-forms, so a <form>
+  // submit is blocked before any listener runs. Save is a plain button, and an
+  // Enter press in the URL field calls the same path.
+  const saveVoiceFromInput = () => {
+    const input = $('voice-sidecar-url');
+    void saveVoiceConfig(input ? input.value.trim() || null : null);
+  };
+  $('voice-save-button').addEventListener('click', saveVoiceFromInput);
+  $('voice-sidecar-url').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    saveVoiceFromInput();
+  });
+  $('voice-clear-button').addEventListener('click', () => {
+    const input = $('voice-sidecar-url');
+    if (input) input.value = '';
+    state.voiceConfigDirty = false;
+    void saveVoiceConfig(null);
+  });
+  $('voice-sidecar-url').addEventListener('input', () => { state.voiceConfigDirty = true; });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       void loadStatus();

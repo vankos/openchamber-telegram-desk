@@ -113,10 +113,19 @@
         </div>
         <dl class="facts">
           <div><dt>Sidecar</dt><dd id="voice-sidecar">—</dd></div>
+          <div><dt>Sidecar source</dt><dd id="voice-source">—</dd></div>
           <div><dt>Sidecar model</dt><dd id="voice-sidecar-model">—</dd></div>
           <div><dt>Active target</dt><dd id="voice-target">—</dd></div>
           <div><dt>Active model</dt><dd id="voice-model">—</dd></div>
         </dl>
+        <div id="voice-config" class="field voice-config">
+          <span>Sidecar URL</span>
+          <input id="voice-sidecar-url" class="input" type="url" placeholder="http://127.0.0.1:8077" autocomplete="off" spellcheck="false" />
+          <button id="voice-save-button" class="btn" type="button">Save</button>
+          <button id="voice-clear-button" class="btn" type="button" title="Clear the saved URL and use VOICE_STT_URL or the default">Clear</button>
+        </div>
+        <p id="voice-config-hint" class="muted small"></p>
+        <p id="voice-config-result" class="result hidden" aria-live="polite"></p>
         <div class="voice-block">
           <h3>Last transcript</h3>
           <p id="voice-last-meta" class="muted small">No voice note transcribed since the service started.</p>

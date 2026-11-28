@@ -11,7 +11,7 @@ const { createOpenCodeClient } = require('./lib/opencode');
 const { createChamberControlClient } = require('./lib/cc');
 const { createChamberMenu } = require('./lib/menu');
 const { createTelegramClient } = require('./lib/telegram');
-const { createVoiceTranscriber } = require('./lib/voice');
+const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
 const { createPhotoSender } = require('./lib/photos');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
@@ -120,7 +120,7 @@ const createDeskService = ({
     logger: log,
     clock,
     appBase: env.VOICE_STT_URL || null,
-    fallbackToApp: Boolean(env.VOICE_STT_URL),
+    fallbackToApp: true,
   });
   const photos = photoOverride ?? createPhotoSender({
     telegram,
@@ -429,6 +429,38 @@ const createDeskService = ({
     return { status: 200, body: { ok: true, mode } };
   };
 
+  // The sidecar URL is saved in the extension state, so it survives restarts
+  // without an OpenChamber relaunch or a process env change. Resolution order:
+  // this setting, then VOICE_STT_URL, then the default loopback URL.
+  const handleVoiceConfig = async (body) => {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      return { status: 400, body: { ok: false, error: 'Send a JSON object with a url field.' } };
+    }
+    if (!Object.prototype.hasOwnProperty.call(body, 'url')) {
+      return { status: 400, body: { ok: false, error: 'url is required: a URL string, or null to clear the setting.' } };
+    }
+    let url;
+    try {
+      url = normalizeSidecarUrl(body.url);
+    } catch (error) {
+      return { status: 400, body: { ok: false, error: safeError(error).message || 'The sidecar URL is invalid.' } };
+    }
+    store.setVoiceSttUrl(url);
+    if (typeof voice?.setSidecarUrl === 'function') voice.setSidecarUrl(url);
+    await store.flush();
+    let status = null;
+    if (typeof voice?.statusInfo === 'function') {
+      try {
+        status = await voice.statusInfo();
+      } catch {
+        status = null;
+      }
+    }
+    const config = typeof voice?.configInfo === 'function' ? voice.configInfo() : null;
+    log.info('Voice sidecar setting changed', { configured: Boolean(url), source: config?.source ?? null });
+    return { status: 200, body: { ok: true, config, voice: status } };
+  };
+
   const handleAllowlistRemove = (body) => {
     const id = Number(body?.id);
     if (!Number.isSafeInteger(id)) return { status: 400, body: { ok: false, error: 'id must be a Telegram numeric ID' } };
@@ -558,6 +590,24 @@ const createDeskService = ({
       } catch (error) {
         sendJson(res, 200, { ok: false, error: safeError(error).message || 'Voice status is unavailable.' });
       }
+      return;
+    }
+    if (pathname === '/voice-config' && method === 'GET') {
+      if (typeof voice?.configInfo !== 'function') {
+        sendJson(res, 200, { ok: false, error: 'Voice configuration is not available in this Telegram Desk build.' });
+        return;
+      }
+      sendJson(res, 200, { ok: true, voice: voice.configInfo() });
+      return;
+    }
+    if (pathname === '/voice-config' && method === 'POST') {
+      const body = parseJson(await readBody(req));
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: 'invalid json' });
+        return;
+      }
+      const result = await handleVoiceConfig(body);
+      sendJson(res, result.status, result.body);
       return;
     }
     if (pathname === '/sessions' && method === 'GET') {
@@ -938,6 +988,11 @@ const createDeskService = ({
 
   const start = async () => {
     await store.load();
+    // A sidecar URL saved from the panel outlives a restart; apply it before the
+    // HTTP route can answer so status and voice notes agree.
+    if (store.state.voiceSttUrl && typeof voice?.setSidecarUrl === 'function') {
+      voice.setSidecarUrl(store.state.voiceSttUrl);
+    }
     startedAt = clock();
     recomputePrimary();
     // State survives a restart with queued cards that may predate the binding.

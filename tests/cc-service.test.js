@@ -473,3 +473,124 @@ test('/voice-status is bearer-protected and returns the voice card', async () =>
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
+
+test('/voice-config is bearer-protected, saves the sidecar URL and applies it without a restart', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-voice-config-'));
+  const stored = { url: null };
+  const statusFor = () => ({
+    sidecar: {
+      configured: Boolean(stored.url),
+      source: stored.url ? 'setting' : 'default',
+      url: stored.url || 'http://127.0.0.1:8077',
+      healthUrl: `${stored.url || 'http://127.0.0.1:8077'}/health`,
+      up: true,
+      model: 'gigaam-v3-e2e-rnnt',
+      uptimeSeconds: 12,
+      latencyMs: 1,
+    },
+    target: stored.url ? 'sidecar' : 'openchamber',
+    targetLabel: stored.url ? 'GigaAM sidecar' : 'OpenChamber local',
+    model: stored.url ? 'gigaam-v3-e2e-rnnt' : 'whisper-large-v3-turbo-int8',
+    fallback: false,
+    status: { available: true, activeModel: stored.url ? 'gigaam-v3-e2e-rnnt' : 'whisper-large-v3-turbo-int8' },
+    lastTranscript: null,
+  });
+  const voiceOverride = {
+    async statusInfo() { return statusFor(); },
+    configInfo() {
+      return {
+        url: stored.url || 'http://127.0.0.1:8077',
+        source: stored.url ? 'setting' : 'default',
+        configured: Boolean(stored.url),
+        stored: stored.url || null,
+        envSet: false,
+        defaultUrl: 'http://127.0.0.1:8077',
+        fallbackToApp: true,
+      };
+    },
+    setSidecarUrl(url) { stored.url = url; },
+  };
+  const h = await createHarness(dir, { voiceOverride });
+  try {
+    const base = `http://127.0.0.1:${h.port}/voice-config`;
+    const headers = { Authorization: `Bearer ${SERVICE_TOKEN}`, 'Content-Type': 'application/json' };
+    assert.equal((await fetch(base)).status, 401);
+
+    let response = await fetch(base, { headers });
+    assert.equal(response.status, 200);
+    let body = await response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.voice.source, 'default');
+    assert.equal(body.voice.configured, false);
+
+    response = await fetch(base, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'http://127.0.0.1:8077/' }),
+    });
+    assert.equal(response.status, 200);
+    body = await response.json();
+    assert.equal(body.ok, true);
+    assert.equal(body.config.source, 'setting');
+    assert.equal(body.config.url, 'http://127.0.0.1:8077');
+    assert.equal(body.voice.target, 'sidecar');
+    assert.equal(body.voice.model, 'gigaam-v3-e2e-rnnt');
+    assert.equal(h.service.store.state.voiceSttUrl, 'http://127.0.0.1:8077');
+    assert.equal(stored.url, 'http://127.0.0.1:8077');
+    const saved = await fs.readFile(path.join(dir, 'state.json'), 'utf8');
+    assert.match(saved, /"voiceSttUrl":"http:\/\/127\.0\.0\.1:8077"/);
+
+    const status = await fetch(`http://127.0.0.1:${h.port}/voice-status`, { headers });
+    const statusBody = await status.json();
+    assert.equal(statusBody.voice.sidecar.configured, true);
+    assert.equal(statusBody.voice.sidecar.source, 'setting');
+    assert.equal(statusBody.voice.target, 'sidecar');
+
+    response = await fetch(base, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: 'not-a-url' }),
+    });
+    assert.equal(response.status, 400);
+    assert.match((await response.json()).error, /full http/);
+    assert.equal(h.service.store.state.voiceSttUrl, 'http://127.0.0.1:8077');
+
+    response = await fetch(base, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ url: null }),
+    });
+    assert.equal(response.status, 200);
+    body = await response.json();
+    assert.equal(body.config.source, 'default');
+    assert.equal(body.config.configured, false);
+    assert.equal(h.service.store.state.voiceSttUrl, null);
+    assert.equal(stored.url, null);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a saved voice sidecar URL is applied when the service starts', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-voice-config-start-'));
+  await fs.writeFile(path.join(dir, 'state.json'), JSON.stringify({
+    voiceSttUrl: 'http://127.0.0.1:8078',
+    voiceSttUrlSetAt: 500,
+  }), { mode: 0o600 });
+  const applied = [];
+  const voiceOverride = {
+    setSidecarUrl(url) { applied.push(url); },
+    async statusInfo() { return null; },
+    configInfo() { return null; },
+  };
+  const h = await createHarness(dir, { voiceOverride });
+  try {
+    assert.deepEqual(applied, ['http://127.0.0.1:8078']);
+    assert.equal(h.service.store.voiceSidecarUrl(), 'http://127.0.0.1:8078');
+    assert.equal(h.service.store.state.voiceSttUrlSetAt, 500);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

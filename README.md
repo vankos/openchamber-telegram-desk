@@ -9,7 +9,7 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.8.0. The design and the SDK constraints are in
+Status: v1.9.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The suite has 223 tests.
 
@@ -47,16 +47,16 @@ requested.
 - **Voice notes.** Send a voice note in an allowed chat; Telegram Desk downloads it, decodes
   it with ffmpeg and transcribes it with OpenChamber's **local** dictation using the model
   selected in **Settings → Voice** (Whisper, Parakeet, …), or with the GigaAM v3 sidecar
-  when `VOICE_STT_URL` is configured. The transcript goes to the bound lead and is
-  acknowledged with a short preview. No audio is written to disk and no external speech
-  service is used. A missing ffmpeg, a missing or still-downloading model, silence and
+  when a sidecar URL is saved in the panel or `VOICE_STT_URL` is configured. The transcript
+  goes to the bound lead and is acknowledged with a short preview. No audio is written to
+  disk and no external speech service is used. A missing ffmpeg, a missing or still-downloading model, silence and
   timeouts produce a clear reply instead of a crash; a sidecar failure falls back to
   OpenChamber.
-- **Voice / STT status.** The panel shows the sidecar health (`VOICE_STT_URL`, or the
-  default `http://127.0.0.1:8077`), its model, uptime or down reason, the active target
-  (GigaAM sidecar or OpenChamber local) and model, plus the last transcript with its time,
-  model/target and duration. The last transcript is kept in memory only, capped at 1,000
-  characters and cleared on restart.
+- **Voice / STT status.** The panel shows the sidecar health (the saved URL, `VOICE_STT_URL`,
+  or the default `http://127.0.0.1:8077`), where that URL comes from, its model, uptime or
+  down reason, the active target (GigaAM sidecar or OpenChamber local) and model, plus the
+  last transcript with its time, model/target and duration. The last transcript is kept in
+  memory only, capped at 1,000 characters and cleared on restart.
 - **Photo messages.** A photo or image document in an allowed chat is stored in a bounded
   temp file under the service data dir and sent to the bound lead as a real image attachment
   through OpenChamber's app prompt API, with the caption or a short default. Album items are
@@ -217,10 +217,11 @@ Telegram lead. The path stays local:
      OpenChamber's `/api/dictation/ws` with the same model. The model selected in
      **Settings → Voice** now applies to Telegram voice notes (Whisper, Parakeet, or another
      installed local model).
-   - **GigaAM v3 sidecar.** With `VOICE_STT_URL=http://127.0.0.1:8077`, both the status
-     request and the WebSocket go to the sidecar. Its status supplies
-     `activeModel: gigaam-v3-e2e-rnnt`. If the sidecar is unreachable or has no model, the
-     note falls back to the OpenChamber target above so it still transcribes.
+   - **GigaAM v3 sidecar.** Save its URL in the panel's Voice / STT card (or set
+     `VOICE_STT_URL=http://127.0.0.1:8077`); both the status request and the WebSocket go to
+     the sidecar. Its status supplies `activeModel: gigaam-v3-e2e-rnnt`. If the sidecar is
+     unreachable or has no model, the note falls back to the OpenChamber target above so it
+     still transcribes.
 4. The final transcript goes through `sessions.send` to the lead; the bot replies
    `🎤 Transcribed: “…” / ✅ Sent to …`.
 
@@ -232,18 +233,22 @@ process never crashes. Without a lead the bot asks to choose one first.
 
 The GigaAM v3 sidecar is a separate local ONNX service (no PyTorch) in the
 `openchamber-voice` repository. It understands OGG/Opus, WAV and PCM16 on the same
-dictation protocol. Keep it on loopback; it has no authentication. `VOICE_STT_URL` is read
-by the Telegram Desk service, so set it in the environment that starts OpenChamber and
-restart the service. Without it, OpenChamber remains the target.
+dictation protocol. Keep it on loopback; it has no authentication. The URL is resolved in
+this order: the URL saved in the panel (stored in the extension state, so it survives
+restarts), then `VOICE_STT_URL`, then the default `http://127.0.0.1:8077`. Saving or clearing
+it applies on the next request; no app relaunch is needed. Without a saved or env URL,
+OpenChamber remains the target.
 
 **Voice / STT card.** The panel card calls the bearer-protected `GET /voice-status` and
-shows the sidecar health (the `VOICE_STT_URL` host, or the default
-`http://127.0.0.1:8077`), its model and uptime or down reason, the active target
-(GigaAM sidecar or OpenChamber local) and model, and the last transcript with its time,
-model/target and duration. An unconfigured sidecar is reported as “not configured” even
-when the default port answers. The card loads on open, on visibility, every 30 seconds and
-with **Refresh**. The sidecar URL and health are local-only; no bot token or secret is
-returned.
+shows the sidecar health (the saved URL, `VOICE_STT_URL`, or the default
+`http://127.0.0.1:8077`), where the URL comes from (saved here, env or default), its model
+and uptime or down reason, the active target (GigaAM sidecar or OpenChamber local) and
+model, and the last transcript with its time, model/target and duration. An unconfigured
+sidecar is reported as “not configured” even when the default port answers. The URL field
+saves through the bearer-protected `POST /voice-config` (a null `url` clears it) and
+`GET /voice-config` returns the same config; the value is stored in the extension state.
+The card loads on open, on visibility, every 30 seconds and with **Refresh**. The sidecar
+URL and health are local-only; no bot token or secret is returned.
 
 Voice notes and their audio are not written to disk. The last transcript is kept only in
 memory for the panel, capped at 1,000 characters, and clears on a service restart. The

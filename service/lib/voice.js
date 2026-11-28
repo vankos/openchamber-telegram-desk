@@ -15,6 +15,7 @@ const STATUS_TIMEOUT_MS = 5_000;
 const HEALTH_TIMEOUT_MS = 2_000;
 const FINAL_TIMEOUT_MS = 120_000;
 const DEFAULT_SIDECAR_URL = 'http://127.0.0.1:8077';
+const MAX_SIDECAR_URL_CHARS = 300;
 const LAST_TRANSCRIPT_CHARS = 1_000;
 
 class VoiceError extends Error {
@@ -26,6 +27,41 @@ class VoiceError extends Error {
 }
 
 const trim = (value) => String(value ?? '').trim();
+
+/**
+ * The sidecar URL is stored in the extension state (or comes from the env), so
+ * validate it before it reaches a fetch or the panel: a full http(s) URL, no
+ * credentials, no query or hash (which could carry a token). An empty value
+ * clears the stored setting; null/undefined mean the same.
+ */
+const normalizeSidecarUrl = (value) => {
+  if (value === null || value === undefined) return null;
+  if (typeof value !== 'string') {
+    throw new VoiceError('The sidecar URL must be a string or null.', 'VOICE_CONFIG_INVALID');
+  }
+  const raw = value.trim();
+  if (!raw) return null;
+  if (raw.length > MAX_SIDECAR_URL_CHARS) {
+    throw new VoiceError('The sidecar URL is too long.', 'VOICE_CONFIG_INVALID');
+  }
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new VoiceError('Enter a full http:// or https:// URL for the sidecar.', 'VOICE_CONFIG_INVALID');
+  }
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
+    throw new VoiceError('The sidecar URL must use http:// or https://.', 'VOICE_CONFIG_INVALID');
+  }
+  if (parsed.username || parsed.password) {
+    throw new VoiceError('The sidecar URL must not contain a username or password.', 'VOICE_CONFIG_INVALID');
+  }
+  parsed.search = '';
+  parsed.hash = '';
+  const pathname = parsed.pathname.replace(/\/+$/, '');
+  parsed.pathname = pathname || '/';
+  return parsed.toString().replace(/\/+$/, '');
+};
 
 const modelProgress = (status) => {
   const models = Array.isArray(status?.models) ? status.models : [];
@@ -145,6 +181,7 @@ const createVoiceTranscriber = ({
   appBase = null,
   localModel = null,
   fallbackToApp = false,
+  storedSidecarUrl = null,
   ffmpegPath = null,
   decodeAudio = null,
   maxVoiceBytes = DEFAULT_MAX_VOICE_BYTES,
@@ -153,7 +190,7 @@ const createVoiceTranscriber = ({
   statusTimeoutMs = STATUS_TIMEOUT_MS,
   healthTimeoutMs = HEALTH_TIMEOUT_MS,
 } = {}) => {
-  const configuredBase = trim(appBase);
+  let storedBase = trim(storedSidecarUrl);
   const configuredModel = trim(localModel);
   let discovered = null;
   let lastTranscript = null;
@@ -162,13 +199,30 @@ const createVoiceTranscriber = ({
     return discovered[0] ?? null;
   };
 
-  const sidecarConfigured = () => Boolean(configuredBase || trim(env.VOICE_STT_URL));
-  const sidecarBase = () => (configuredBase || trim(env.VOICE_STT_URL) || DEFAULT_SIDECAR_URL).replace(/\/+$/, '');
+  // Resolution order: the setting saved in this panel, then VOICE_STT_URL (the
+  // appBase option is the env value in the service), then the default loopback
+  // URL. Only the first two count as configured; the default is probed for the
+  // card but voice notes stay with OpenChamber until a sidecar is chosen.
+  const envSidecarBase = () => trim(appBase) || trim(env.VOICE_STT_URL);
+  const resolveSidecar = () => {
+    const envUrl = envSidecarBase();
+    const base = storedBase || envUrl;
+    return {
+      url: (base || DEFAULT_SIDECAR_URL).replace(/\/+$/, ''),
+      configured: Boolean(base),
+      source: storedBase ? 'setting' : envUrl ? 'env' : 'default',
+    };
+  };
+  const setSidecarUrl = (value) => {
+    storedBase = trim(value);
+  };
   const displayUrl = (value) => {
     try {
       const parsed = new URL(value);
       parsed.username = '';
       parsed.password = '';
+      parsed.search = '';
+      parsed.hash = '';
       return parsed.toString().replace(/\/+$/, '');
     } catch {
       return String(value ?? '');
@@ -240,21 +294,23 @@ const createVoiceTranscriber = ({
     };
   };
 
-  // appBase is the optional GigaAM sidecar (VOICE_STT_URL). Without it, use the
-  // OpenChamber app and its selected sttLocalModel. If a sidecar is configured
-  // but down, fall back to OpenChamber when asked so voice notes keep working.
+  // A sidecar is chosen by the saved setting or VOICE_STT_URL. Without one, use
+  // the OpenChamber app and its selected sttLocalModel. If a sidecar is
+  // configured but down, fall back to OpenChamber when asked so voice notes
+  // keep working.
   const resolveTarget = async () => {
-    if (configuredBase) {
+    const sidecar = resolveSidecar();
+    if (sidecar.configured) {
       let status = null;
       let failure = null;
       try {
-        status = await fetchStatus(configuredBase, configuredModel || null);
+        status = await fetchStatus(sidecar.url, configuredModel || null);
       } catch (error) {
         failure = error;
       }
       if (status?.available === true) {
         return {
-          origin: configuredBase,
+          origin: sidecar.url,
           target: 'sidecar',
           status,
           model: trim(configuredModel) || trim(status.activeModel) || null,
@@ -265,7 +321,7 @@ const createVoiceTranscriber = ({
         throw failure;
       }
       const fallback = discoveredBase();
-      if (!fallback || fallback === configuredBase) {
+      if (!fallback || fallback === sidecar.url) {
         if (status) throw unavailable(status);
         throw failure;
       }
@@ -285,10 +341,11 @@ const createVoiceTranscriber = ({
   const status = async () => (await resolveTarget()).status;
 
   const sidecarHealth = async () => {
-    const base = sidecarBase();
-    const url = displayUrl(base);
+    const sidecar = resolveSidecar();
+    const url = displayUrl(sidecar.url);
     const healthUrl = `${url}/health`;
-    const configured = sidecarConfigured();
+    const configured = sidecar.configured;
+    const source = sidecar.source;
     const startedAt = clock();
     try {
       const response = await fetchImpl(healthUrl, {
@@ -297,13 +354,14 @@ const createVoiceTranscriber = ({
       });
       const latencyMs = Math.max(0, clock() - startedAt);
       if (!response.ok) {
-        return { configured, url, healthUrl, up: false, latencyMs, error: `HTTP ${response.status}` };
+        return { configured, source, url, healthUrl, up: false, latencyMs, error: `HTTP ${response.status}` };
       }
       let body = null;
       try { body = await response.json(); } catch { body = null; }
       const reported = trim(body?.status);
       return {
         configured,
+        source,
         url,
         healthUrl,
         up: reported === 'ok' || reported === '',
@@ -317,6 +375,7 @@ const createVoiceTranscriber = ({
     } catch (error) {
       return {
         configured,
+        source,
         url,
         healthUrl,
         up: false,
@@ -326,8 +385,23 @@ const createVoiceTranscriber = ({
     }
   };
 
+  const configInfo = () => {
+    const sidecar = resolveSidecar();
+    const envUrl = envSidecarBase();
+    return {
+      url: displayUrl(sidecar.url),
+      source: sidecar.source,
+      configured: sidecar.configured,
+      stored: storedBase ? displayUrl(storedBase) : null,
+      envSet: Boolean(envUrl),
+      defaultUrl: DEFAULT_SIDECAR_URL,
+      fallbackToApp: Boolean(fallbackToApp),
+    };
+  };
+
   const statusInfo = async () => {
     const sidecar = await sidecarHealth();
+    const sidecarChoice = resolveSidecar();
     let target = null;
     let status = null;
     let model = null;
@@ -338,7 +412,7 @@ const createVoiceTranscriber = ({
           throw new VoiceError(sidecar.error || 'The voice sidecar is down.', 'VOICE_STT_UNAVAILABLE');
         }
         const fallback = discoveredBase();
-        if (!fallback || fallback === configuredBase) {
+        if (!fallback || fallback === sidecarChoice.url) {
           throw new VoiceError(sidecar.error || 'The voice sidecar is down.', 'VOICE_STT_UNAVAILABLE');
         }
         logger?.warn?.('Voice sidecar is down; voice status uses OpenChamber', { code: sidecar.error ?? null });
@@ -526,6 +600,8 @@ const createVoiceTranscriber = ({
   return {
     status,
     statusInfo,
+    configInfo,
+    setSidecarUrl,
     transcribe,
   };
 };
@@ -534,6 +610,7 @@ module.exports = {
   VoiceError,
   createVoiceTranscriber,
   decodeWithFfmpeg,
+  normalizeSidecarUrl,
   DEFAULT_MAX_VOICE_BYTES,
   DEFAULT_SIDECAR_URL,
   LAST_TRANSCRIPT_CHARS,

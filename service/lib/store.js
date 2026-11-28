@@ -30,6 +30,8 @@ const defaultState = () => ({
   leadSessionTitle: null,
   leadSetAt: null,
   leadPaused: false,
+  voiceSttUrl: null,
+  voiceSttUrlSetAt: null,
   preferences: { notifyMode: null },
   outbox: [],
   recentEvents: [],
@@ -129,6 +131,13 @@ class Store {
       if (!Number.isFinite(state.leadSetAt) || state.leadSetAt <= 0) state.leadSetAt = null;
     }
     state.leadPaused = state.leadPaused === true;
+    if (typeof state.voiceSttUrl === 'string') {
+      state.voiceSttUrl = state.voiceSttUrl.trim() || null;
+    } else {
+      state.voiceSttUrl = null;
+    }
+    if (!state.voiceSttUrl) state.voiceSttUrlSetAt = null;
+    else if (!Number.isFinite(state.voiceSttUrlSetAt) || state.voiceSttUrlSetAt <= 0) state.voiceSttUrlSetAt = null;
     if (!isObject(state.preferences)) state.preferences = { notifyMode: null };
     if (!['all', 'active', 'off', null].includes(state.preferences.notifyMode)) state.preferences.notifyMode = null;
     if (!Array.isArray(state.outbox)) state.outbox = [];
@@ -504,6 +513,22 @@ class Store {
     if (next === this.state.leadSessionTitle) return;
     this.state.leadSessionTitle = next;
     this.touch();
+  }
+
+  /**
+   * The Voice/STT sidecar URL saved from the panel. This is the first source in
+   * the voice resolver; null means fall back to VOICE_STT_URL and the default.
+   * The value is validated by the service route before it gets here.
+   */
+  setVoiceSttUrl(url) {
+    const next = typeof url === 'string' && url.trim() ? url.trim() : null;
+    this.state.voiceSttUrl = next;
+    this.state.voiceSttUrlSetAt = next ? this.clock() : null;
+    this.touch();
+  }
+
+  voiceSidecarUrl() {
+    return this.state.voiceSttUrl ?? null;
   }
 
   setLastSessionList(chatId, sessionIds) {

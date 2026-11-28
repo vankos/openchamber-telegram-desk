@@ -373,8 +373,8 @@ message.voice ── getFile ── download OGG/Opus (20 MB, memory only)
         ▼
 ffmpeg pipe:0 ── PCM16 mono 16 kHz
         │
-        ├─ VOICE_STT_URL set ── status + WS at the sidecar (GigaAM v3)
-        │        │
+        ├─ sidecar URL set ── status + WS at the sidecar (GigaAM v3)
+        │        │              saved setting, else VOICE_STT_URL
         │        └─ sidecar down / no model ── fall back to OpenChamber
         │
         └─ OpenChamber ── GET /api/config/settings (sttLocalModel)
@@ -383,13 +383,16 @@ ffmpeg pipe:0 ── PCM16 mono 16 kHz
 final transcript ── lead gate ── sessions.send ── ack with a short preview
 ```
 
-The service checks the dictation status before fetching the file. Without
-`VOICE_STT_URL`, it reads `sttLocalModel` from `/api/config/settings` and passes it as
-`localModel` to both `/api/dictation/status?provider=local` and the WebSocket, so the model
-selected in **Settings → Voice** applies to Telegram voice notes. With
-`VOICE_STT_URL=http://127.0.0.1:8077`, both calls go to the GigaAM v3 sidecar, whose status
-supplies `activeModel: gigaam-v3-e2e-rnnt`. If the sidecar is unreachable or reports no
-model, the service falls back to the OpenChamber target with its selected model.
+The sidecar URL resolves in order: the setting saved from the panel (extension state), then
+`VOICE_STT_URL`, then the default `http://127.0.0.1:8077` (probed but not used as a target
+unless saved). A saved or cleared URL applies to the next request without an app restart.
+The service checks the dictation status before fetching the file. Without a sidecar, it
+reads `sttLocalModel` from `/api/config/settings` and passes it as `localModel` to both
+`/api/dictation/status?provider=local` and the WebSocket, so the model selected in
+**Settings → Voice** applies to Telegram voice notes. With a sidecar URL, both calls go to
+the GigaAM v3 sidecar, whose status supplies `activeModel: gigaam-v3-e2e-rnnt`. If the
+sidecar is unreachable or reports no model, the service falls back to the OpenChamber target
+with its selected model.
 
 An unavailable status is mapped to a user-facing reason
 (`model_download_in_progress` with its percentage, `models_missing`,
@@ -483,23 +486,36 @@ anything. `/digest` remains lead-scoped, and event cards stay lead-only.
 ### 4.10 Voice status card
 
 ```
+GET /voice-config (bearer)  ── voice.configInfo()   url, source, stored, envSet, defaultUrl
+POST /voice-config (bearer) ── { url: string|null }
+        ├─ normalize              http(s), no userinfo/query/hash, ≤300 chars
+        ├─ store.setVoiceSttUrl   extension state (safe store flush, no hand edits)
+        └─ voice.setSidecarUrl    applied live; next status/health/transcribe uses it
+
 GET /voice-status (bearer) ── voice.statusInfo()
         │
-        ├─ GET <sidecar>/health            configured URL or 127.0.0.1:8077
-        │    └─ up, model, uptime, latency, down reason
+        ├─ GET <sidecar>/health            saved URL, else VOICE_STT_URL, else 127.0.0.1:8077
+        │    └─ up, model, uptime, latency, down reason, source
         ├─ resolve target                  sidecar status or OpenChamber selected model
-        │    └─ sidecar down ── OpenChamber fallback (VOICE_STT_URL only)
+        │    └─ sidecar down ── OpenChamber fallback (configured sidecar)
         └─ last transcript                 in memory: text (≤1000), at, model, target, duration
 ```
 
+The URL order is `setting → VOICE_STT_URL → default`. `POST /voice-config` with `url: null`
+(or an empty string) clears the saved value; the env URL then applies again. The saved value
+lives in `state.json` under `voiceSttUrl`/`voiceSttUrlSetAt` and is written only through the
+service's `Store`, never by editing the file under a live service. On start the service
+loads state and applies the saved URL before serving requests.
+
 The panel **Voice / STT** card refreshes on open, on visibility, every 30 seconds and with
-its **Refresh** button. It shows the sidecar state (including `configured: false` when
-`VOICE_STT_URL` is unset, while still probing the default port), the sidecar model and
-uptime or down reason, the active target and model, and the last transcript. The transcript
-is captured inside `voice.transcribe()` after a successful note, truncated to 1,000
-characters and kept only in memory; it is never written to state or disk and clears on
-restart. The route is bearer-protected and returns no bot token or secret; the sidecar URL
-is redacted of userinfo before display.
+its **Refresh** button. It shows the sidecar state (including `configured: false` while the
+default port still answers), the URL source (saved here, `VOICE_STT_URL`, or default), the
+sidecar model and uptime or down reason, the active target and model, and the last
+transcript. The URL field saves through `POST /voice-config`; **Clear** removes the saved
+value. The transcript is captured inside `voice.transcribe()` after a successful note,
+truncated to 1,000 characters and kept only in memory; it is never written to state or disk
+and clears on restart. Both routes are bearer-protected and return no bot token or secret;
+the sidecar URL is redacted of userinfo, query and hash before display.
 
 ## 5. Security
 

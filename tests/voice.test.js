@@ -7,6 +7,7 @@ const { EventEmitter } = require('node:events');
 const {
   createVoiceTranscriber,
   decodeWithFfmpeg,
+  normalizeSidecarUrl,
 } = require('../service/lib/voice');
 const { silentLogger } = require('../service/lib/log');
 
@@ -509,4 +510,111 @@ test('the last transcript is bounded for the panel', async () => {
   assert.equal(info.lastTranscript.truncated, true);
   assert.equal(info.lastTranscript.text.length, 1000);
   assert.ok(info.lastTranscript.text.endsWith('…'));
+});
+
+test('the sidecar URL setting is normalized and unsafe values are refused', () => {
+  assert.equal(normalizeSidecarUrl('  http://127.0.0.1:8077/  '), 'http://127.0.0.1:8077');
+  assert.equal(normalizeSidecarUrl('https://voice.local:9000/gigaam/'), 'https://voice.local:9000/gigaam');
+  assert.equal(normalizeSidecarUrl('http://127.0.0.1:8077/?token=secret#frag'), 'http://127.0.0.1:8077');
+  assert.equal(normalizeSidecarUrl(''), null);
+  assert.equal(normalizeSidecarUrl(null), null);
+  assert.equal(normalizeSidecarUrl(undefined), null);
+  assert.throws(() => normalizeSidecarUrl('127.0.0.1:8077'), /full http/);
+  assert.throws(() => normalizeSidecarUrl('ftp://127.0.0.1:8077'), /http/);
+  assert.throws(() => normalizeSidecarUrl('http://user:pass@127.0.0.1:8077'), /username or password/);
+  assert.throws(() => normalizeSidecarUrl(42), /string or null/);
+});
+
+test('a sidecar URL saved in the panel wins over VOICE_STT_URL', async () => {
+  const envSidecar = 'http://127.0.0.1:9999';
+  const calls = [];
+  const fetchImpl = async (url) => {
+    calls.push(url);
+    if (url === `${SIDECAR}/health`) return jsonResponse({ status: 'ok', model: 'gigaam-v3-e2e-rnnt' });
+    if (url === `${SIDECAR}/api/dictation/status?provider=local`) return jsonResponse(GIGAAM);
+    if (url.startsWith(envSidecar)) throw new Error('the env sidecar must not be used');
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber, sockets } = makeTranscriber({
+    appBase: null,
+    env: { VOICE_STT_URL: envSidecar, OPENCHAMBER_APP_URL: APP },
+    fetchImpl,
+  });
+
+  transcriber.setSidecarUrl('http://127.0.0.1:8077/');
+  const config = transcriber.configInfo();
+  assert.equal(config.source, 'setting');
+  assert.equal(config.configured, true);
+  assert.equal(config.url, SIDECAR);
+  assert.equal(config.stored, SIDECAR);
+  assert.equal(config.envSet, true);
+
+  const text = await transcriber.transcribe({ voice: { file_id: 'voice_file_1' } });
+  assert.equal(text, 'hello from voice');
+  assert.equal(sockets.instances[0].url, 'ws://127.0.0.1:8077/api/dictation/ws');
+  assert.ok(calls.every((url) => !url.startsWith(envSidecar)));
+
+  const info = await transcriber.statusInfo();
+  assert.equal(info.sidecar.source, 'setting');
+  assert.equal(info.sidecar.configured, true);
+  assert.equal(info.target, 'sidecar');
+  assert.equal(info.model, 'gigaam-v3-e2e-rnnt');
+});
+
+test('clearing the saved sidecar URL returns to VOICE_STT_URL', async () => {
+  const envSidecar = 'http://127.0.0.1:9999';
+  const fetchImpl = async (url) => {
+    if (url === `${envSidecar}/health`) return jsonResponse({ status: 'ok', model: 'gigaam-v3-e2e-rnnt' });
+    if (url === `${envSidecar}/api/dictation/status?provider=local`) return jsonResponse(GIGAAM);
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({
+    appBase: null,
+    env: { VOICE_STT_URL: envSidecar, OPENCHAMBER_APP_URL: APP },
+    fetchImpl,
+  });
+
+  transcriber.setSidecarUrl(SIDECAR);
+  assert.equal(transcriber.configInfo().source, 'setting');
+  transcriber.setSidecarUrl(null);
+  const config = transcriber.configInfo();
+  assert.equal(config.source, 'env');
+  assert.equal(config.url, envSidecar);
+  assert.equal(config.stored, null);
+
+  const info = await transcriber.statusInfo();
+  assert.equal(info.sidecar.source, 'env');
+  assert.equal(info.sidecar.url, envSidecar);
+  assert.equal(info.target, 'sidecar');
+});
+
+test('without a saved or env sidecar the default URL is probed but not configured', async () => {
+  const fetchImpl = async (url) => {
+    if (url === 'http://127.0.0.1:8077/health') {
+      return jsonResponse({ status: 'ok', model: 'gigaam-v3-e2e-rnnt' });
+    }
+    if (url === `${APP}/api/config/settings`) return jsonResponse({ sttLocalModel: 'whisper-large-v3-turbo-int8' });
+    if (url === `${APP}/api/dictation/status?provider=local&localModel=whisper-large-v3-turbo-int8`) {
+      return jsonResponse(WHISPER);
+    }
+    throw new Error(`unexpected URL: ${url}`);
+  };
+  const { transcriber } = makeTranscriber({
+    appBase: null,
+    env: { OPENCHAMBER_APP_URL: APP },
+    fetchImpl,
+  });
+
+  const config = transcriber.configInfo();
+  assert.equal(config.source, 'default');
+  assert.equal(config.configured, false);
+  assert.equal(config.url, 'http://127.0.0.1:8077');
+  assert.equal(config.envSet, false);
+  assert.equal(config.stored, null);
+
+  const info = await transcriber.statusInfo();
+  assert.equal(info.sidecar.source, 'default');
+  assert.equal(info.sidecar.configured, false);
+  assert.equal(info.sidecar.up, true);
+  assert.equal(info.target, 'openchamber');
 });

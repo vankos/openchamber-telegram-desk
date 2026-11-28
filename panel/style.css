@@ -432,6 +432,19 @@ body {
   margin-bottom: 4px;
 }
 
+.voice-config {
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.voice-config .input {
+  flex: 1 1 200px;
+}
+
+.voice-config + .muted {
+  margin: 6px 0 0;
+}
+
 .voice-text {
   margin: 4px 0 0;
   padding: 8px;
