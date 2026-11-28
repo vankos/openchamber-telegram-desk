@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.12.0. The design and the SDK constraints are in
+Status: v1.13.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 263 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 264 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -355,6 +355,7 @@ You are the user's lead. Tell the user in your own words what finished. …
 id: ctask_8f3e…
 Workers: Forge, Voice
 Outcome: done · 12m
+Review: accepted · accept · round 1
 Summary: <≤500 characters>
 ```
 
@@ -362,6 +363,13 @@ The prompt also tells the lead it may read `crew report <taskId>` for the full d
 include proof photos only when useful. Failed tasks are listed with `Outcome: failed` and
 their error summary. One prompt covers the whole poll batch (up to 10 tasks); there is no
 continue-session footer and reply routing is unchanged.
+
+- **QA gate.** A task waiting in Crew's `review` status is not `done`, so it cannot wake the
+  lead. QA review tasks (`reviewOf`) are skipped explicitly. Only the accepted original
+  (`Review: accepted`, `Workers` includes QA) or an escalated failure after the review
+  rounds (`Review: escalated · reject`, QA findings) wakes the lead; the prompt carries the
+  `Review:` line and the QA findings for an escalation, so the lead can report the rejection
+  without reading the QA task.
 
 - **Polling.** Every 45 seconds the service asks Chamber Control for
   `/api/crew/tasks?status=done,failed&limit=100`. There is no CC feed, so this is a bounded
@@ -570,7 +578,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (263 tests)
+npm test          # node:test unit + smoke tests (264 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

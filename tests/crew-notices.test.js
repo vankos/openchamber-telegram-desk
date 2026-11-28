@@ -344,3 +344,53 @@ test('the prompt stays bounded and clips a long summary', () => {
   assert.equal(prompt.includes('x'.repeat(600)), false);
   assert.match(prompt, /Workers: Ada, Bea/);
 });
+
+test('a review task is skipped and only the accepted or escalated original wakes the lead', async () => {
+  const h = await setup();
+  try {
+    await h.notices.poll();
+    h.advance(120_000);
+    const accepted = makeTask({
+      id: 'ctask_accepted',
+      review: { status: 'accepted', verdict: 'accept', round: 1 },
+      workers: [{ id: 'wrk_a', name: 'Ada' }, { id: 'wrk_q', name: 'Quinn' }],
+      finishedAt: h.now() - 30_000,
+      startedAt: h.now() - 90_000,
+    });
+    const reviewTask = makeTask({
+      id: 'ctask_review',
+      reviewOf: 'ctask_accepted',
+      workerName: 'Quinn',
+      workers: [{ id: 'wrk_q', name: 'Quinn' }],
+      finishedAt: h.now() - 20_000,
+      startedAt: h.now() - 60_000,
+    });
+    const escalated = makeTask({
+      id: 'ctask_escalated',
+      title: 'Never passed QA',
+      status: 'failed',
+      outcome: null,
+      error: 'QA rejected after the final round: still broken',
+      review: { status: 'escalated', verdict: 'reject', round: 2, findings: 'still broken' },
+      workers: [{ id: 'wrk_a', name: 'Ada' }, { id: 'wrk_q', name: 'Quinn' }],
+      finishedAt: h.now() - 10_000,
+      startedAt: h.now() - 70_000,
+    });
+    h.setTasks([accepted, reviewTask, escalated]);
+
+    const result = await h.notices.poll();
+    assert.equal(result.woke, 1);
+    assert.equal(result.tasks, 2, 'the review task is not a lead-facing completion');
+    assert.equal(h.sends.length, 1);
+    const prompt = h.sends[0].prompt;
+    assert.match(prompt, /id: ctask_accepted/);
+    assert.match(prompt, /id: ctask_escalated/);
+    assert.doesNotMatch(prompt, /id: ctask_review/);
+    assert.match(prompt, /Review: accepted/);
+    assert.match(prompt, /Review: escalated · reject/);
+    assert.match(prompt, /still broken/);
+    assert.match(prompt, /Workers: Ada, Quinn/);
+  } finally {
+    await cleanup(h);
+  }
+});

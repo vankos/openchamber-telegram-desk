@@ -64,13 +64,17 @@ const formatCrewWakePrompt = (tasks = [], { now = Date.now() } = {}) => {
     const failed = task.status === 'failed' || task.outcome === 'failed' || task.report?.outcome === 'failed';
     const outcome = task.report?.outcome || task.outcome || task.status || 'unknown';
     const duration = durationOf(task);
-    const summary = clip(task.report?.summary || (failed ? task.error : '') || '', SUMMARY_MAX);
+    const review = task.review;
+    const reviewFindings = review?.status === 'escalated' ? clip(review.findings, SUMMARY_MAX) : '';
+    const summary = clip(reviewFindings || task.report?.summary || (failed ? task.error : '') || '', SUMMARY_MAX);
     lines.push(
       `${index + 1}. ${clip(task.title || task.goal || task.id || 'Crew task', 160)}`,
       `id: ${task.id || 'unknown'}`,
       crewWorkersLine(task),
       `Outcome: ${outcome}${duration ? ` · ${duration}` : ''}`,
+      ...(review && review.status ? [`Review: ${review.status}${review.verdict ? ` · ${review.verdict}` : ''}${review.round ? ` · round ${review.round}` : ''}`] : []),
       ...(summary ? [`Summary: ${summary}`] : []),
+      ...(reviewFindings && summary !== reviewFindings ? [`QA findings: ${reviewFindings}`] : []),
       '',
     );
   });
@@ -164,6 +168,9 @@ const createCrewNotices = ({
       const fresh = eligible
         .filter((entry) => entry.finishedAt >= notices.cursor)
         .filter((entry) => !store.crewTaskNotified(entry.task.id))
+        // A QA review task is an internal step, not work the lead should report;
+        // only the accepted original or its escalated failure wakes the lead.
+        .filter((entry) => !entry.task.reviewOf)
         .filter((entry) => now - entry.finishedAt <= maxAgeMs)
         .sort((left, right) => left.finishedAt - right.finishedAt)
         .slice(0, Math.max(1, maxPerPoll));
