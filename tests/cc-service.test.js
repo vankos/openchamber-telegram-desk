@@ -81,7 +81,7 @@ const makeCc = () => {
   };
 };
 
-const createHarness = async (dataDir) => {
+const createHarness = async (dataDir, { photoOverride = null } = {}) => {
   const logs = [];
   const stream = { write: (line) => logs.push(line) };
   const logger = createLogger({ stream, clock: () => 1_000 });
@@ -141,6 +141,7 @@ const createHarness = async (dataDir) => {
     opencodeOverride: opencode,
     telegramOverride: telegram,
     ccOverride: cc,
+    photoOverride,
   });
   const { port } = await service.start();
   await service.refreshSettings({ force: true });
@@ -235,6 +236,68 @@ test('/cc is ignored for a chat outside the allowlist and its callbacks are refu
     await h.service.handleTelegramUpdate(callbackUpdate(2, forged, 999, 501));
     assert.equal(h.edits.length, before);
     assert.match(h.callbackAnswers.at(-1).text, /Not allowed/);
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a Telegram photo uses the largest size, routes to the lead and is acknowledged', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-photo-route-'));
+  const photos = [];
+  const h = await createHarness(dir, {
+    photoOverride: { sendPhoto: async (args) => { photos.push(args); } },
+  });
+  try {
+    await h.service.handleTelegramUpdate({
+      update_id: 20,
+      message: {
+        message_id: 20,
+        chat: { id: 100, type: 'private' },
+        from: { id: 100, is_bot: false },
+        photo: [
+          { file_id: 'small', width: 10, height: 10, file_size: 100 },
+          { file_id: 'large', width: 80, height: 80, file_size: 900 },
+        ],
+        caption: '  Look at this  ',
+      },
+    });
+    assert.equal(photos.length, 1);
+    assert.equal(photos[0].sessionId, 'ses_lead');
+    assert.equal(photos[0].media.fileId, 'large');
+    assert.equal(photos[0].media.kind, 'photo');
+    assert.equal(photos[0].caption, 'Look at this');
+    assert.match(h.sent.at(-1).text, /Photo sent/);
+
+    await h.service.handleTelegramUpdate({
+      update_id: 21,
+      message: {
+        message_id: 21,
+        chat: { id: 100, type: 'private' },
+        from: { id: 100, is_bot: false },
+        media_group_id: 'album_1',
+        document: { file_id: 'doc_1', mime_type: 'image/png', file_name: 'scan.png', file_size: 200 },
+      },
+    });
+    assert.equal(photos.length, 2);
+    assert.equal(photos[1].media.kind, 'document');
+    assert.equal(photos[1].media.name, 'scan.png');
+    assert.equal(photos[1].album, true);
+    assert.match(h.sent.at(-1).text, /Image from an album/);
+
+    h.service.store.clearLeadSession();
+    const before = photos.length;
+    await h.service.handleTelegramUpdate({
+      update_id: 22,
+      message: {
+        message_id: 22,
+        chat: { id: 100, type: 'private' },
+        from: { id: 100, is_bot: false },
+        photo: [{ file_id: 'no_lead', width: 10, height: 10, file_size: 100 }],
+      },
+    });
+    assert.equal(photos.length, before);
+    assert.match(h.sent.at(-1).text, /No Telegram lead/);
   } finally {
     await h.service.stop();
     await fs.rm(dir, { recursive: true, force: true });

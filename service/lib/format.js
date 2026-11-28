@@ -443,6 +443,30 @@ const formatNoTarget = () => ({
   plain: 'Send a plain message to the Telegram lead, or reply to a bot message.',
 });
 
+const formatPhotoNoLead = () => {
+  const html = [
+    '📷 <b>No Telegram lead</b>',
+    'Choose a lead in the Telegram Desk panel, then send the photo again.',
+  ].join('\n');
+  return { text: html, plain: htmlToPlain(html) };
+};
+
+const formatPhotoError = (message) => {
+  const html = clipHtmlSafe([
+    '📷 <b>Photo not sent</b>',
+    escapeHtml(message || 'OpenChamber could not attach the image.'),
+    '<i>Try again, or attach the image in OpenChamber.</i>',
+  ].join('\n'));
+  return { text: html, plain: htmlToPlain(html) };
+};
+
+const formatPhotoSent = ({ title, album = false, document = false } = {}) => {
+  const what = document ? '🖼 Image' : '📷 Photo';
+  const note = album ? ' from an album' : '';
+  const html = `${what}${note} sent to <b>${escapeHtml(sessionTitle(title))}</b>.`;
+  return { text: html, plain: htmlToPlain(html) };
+};
+
 const formatRemovedCommand = (command) => {
   const html = command === '/stop'
     ? [
@@ -542,6 +566,9 @@ module.exports = {
   formatLeadNewBlocked,
   formatReplySent,
   formatNoTarget,
+  formatPhotoNoLead,
+  formatPhotoError,
+  formatPhotoSent,
   formatRemovedCommand,
   formatVoiceNoLead,
   formatVoiceEmpty,

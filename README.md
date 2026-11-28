@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.4.0. The design and the SDK constraints are in
+Status: v1.5.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 191 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 201 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -46,6 +46,11 @@ requested.
   the transcript to the bound lead and acknowledges with a short preview. No audio is stored
   and no external speech service is used. Missing ffmpeg, a missing or still-downloading
   model, silence and timeouts produce a clear reply instead of a crash.
+- **Photo messages.** A photo or image document in an allowed chat is stored in a bounded
+  temp file under the service data dir and sent to the bound lead as a real image attachment
+  through OpenChamber's app prompt API, with the caption or a short default. Album items are
+  sent individually with an album note; a missing lead gets a clear reply. The image is never
+  flattened into a text path.
 - **Lead Desk.** `/cc` → **Lead** mirrors the selected lead's header-menu digest: title,
   Suggestions, New since your last message and Now, plus Needs you when the lead wrote one.
   Switch between the lead sessions OpenChamber knows, refresh, or open the lead's chat. The
@@ -124,6 +129,7 @@ secret and do not sync or commit it.
 | `/new <task>` | Start a new session with `sessions.start` and send the task; blocked when a lead is set |
 | Plain text (no command, not a reply) | Send it to the Telegram lead with `sessions.send`; without a lead, a short hint to send a plain message or reply to a bot card |
 | Voice note | Transcribe it with OpenChamber local dictation and send the transcript to the Telegram lead; clear fallbacks when local dictation or ffmpeg is unavailable |
+| Photo / image document | Store a bounded temp file and send it to the Telegram lead as an image attachment through the app prompt API, with its caption or a default; album items are noted and sent individually |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
 | `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, lead, pulse, ledger, find, away, policy) |
 | `/help` | The command list |
@@ -155,8 +161,8 @@ the 3-second poll retries. **Set** and **Clear lead** behave as before. While a 
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,
   forms, permissions or queued messages;
 - `/status`, `/sessions` and `/digest` target the lead; `/new` explains that the task should
-  be sent as a plain message to the lead; plain text that is not a command or a reply and
-  transcribed voice notes go to the lead too;
+  be sent as a plain message to the lead; plain text that is not a command or a reply,
+  transcribed voice notes and photos go to the lead too;
 - `/cc` and its buttons still work because they are user-initiated; they never create
   session-event cards and never bypass lead-only event delivery;
 - a reply to any bot message goes to the lead; cards from other sessions close as stale and
@@ -199,6 +205,28 @@ Voice notes and their transcripts are not stored. The audio buffer lives only fo
 request. The dictation status request and WebSocket are loopback calls; no external speech
 service is used. `FFMPEG_PATH` overrides the ffmpeg binary, and the WebSocket client is the
 runtime's global one (Node 22+); an older runtime gets a clear unavailable reply.
+
+## Photos
+
+A photo or image document in an allowed chat is sent to the bound lead as a real image
+attachment, not as a file path in text:
+
+1. Pick the largest `message.photo` or an `image/*` document and download it with `getFile`
+   (10 MB for photos, 20 MB for documents).
+2. Store it with mode `0600` under `<service data dir>/media`; files older than one hour are
+   pruned on the next send.
+3. Call OpenChamber's local app prompt API:
+   `POST /api/session/<leadId>/prompt?directory=<dir>` with
+   `files: [{ uri: "file:///…", name: "photo.jpg" }]` and the caption (or
+   `Photo from Telegram.` / `Photo from a Telegram album.`). If the app refuses the file
+   URL, the same bytes are retried once as a `data:` URL; there is no text-only fallback.
+4. Acknowledge with `📷 Photo sent…` / `🖼 Image sent…`. A missing lead gets
+   `📷 No Telegram lead`; an app or download failure gets a clear `Photo not sent` reply.
+
+An album's items arrive as separate updates; each is sent with the album note (the first
+caption is kept), so a group is never flattened into one text message. Image documents keep
+their filename; a non-image document is ignored. The temp file is local and pruned; the app
+prompt API is loopback.
 
 ## Chamber Control menu
 
@@ -359,8 +387,9 @@ to delete its data folder.
   no webhook set; a webhook makes `getUpdates` fail with a 409.
 - **Group chats.** Allowing a group lets every member press its cards; the bot pairs only
   private chats. Prefer private chats for questions and permissions.
-- **No attachments, voice or reactions yet.** Rich text is supported; local images and files
-  are not uploaded.
+- **Images only.** Photos and image documents are sent as real image attachments; other
+  files, reactions and inline keyboards from the user are not forwarded. A non-image document
+  is ignored.
 - **The CC menu depends on Chamber Control.** The installed service must expose the
   endpoints named above. Missing endpoints hide their buttons; they never crash the menu.
   Inbox, queue, crew and pulse lists show the first few open items and point to Chamber

@@ -15,7 +15,7 @@ const { createFormState } = require('../service/lib/forms');
 const { silentLogger } = require('../service/lib/log');
 const { VoiceError } = require('../service/lib/voice');
 
-const makeHarness = async ({ transcribeVoice = null } = {}) => {
+const makeHarness = async ({ transcribeVoice = null, sendPhotos = null } = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-commands-'));
   let now = 2_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -58,7 +58,7 @@ const makeHarness = async ({ transcribeVoice = null } = {}) => {
   });
   const answerEngine = createAnswerEngine({ store, host, telegram, logger: silentLogger, clock: () => now });
   const commands = createCommands({
-    store, host, opencode, sessionEvents, answerEngine, transcribeVoice, logger: silentLogger, getSettings: () => settings, clock: () => now,
+    store, host, opencode, sessionEvents, answerEngine, transcribeVoice, sendPhotos, logger: silentLogger, getSettings: () => settings, clock: () => now,
   });
   return { dir, store, settings, sent, hostCalls, host, opencode, outbox, sessionEvents, answerEngine, commands, advance: (ms) => { now += ms; } };
 };
@@ -364,6 +364,83 @@ test('a voice note without a lead is refused before transcription', async () => 
   assert.match(result.text, /No Telegram lead/);
   assert.equal(calls, 0);
   assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
+});
+
+test('a photo with a caption is delivered to the lead', async () => {
+  const delivered = [];
+  const h = await makeHarness({ sendPhotos: async (args) => { delivered.push(args); } });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+
+  const result = await h.commands.handlePhoto({
+    chatId: 100,
+    userId: 100,
+    media: { kind: 'photo', fileId: 'photo_1', mime: 'image/jpeg', name: 'photo.jpg', size: 128 },
+    caption: '  Look at this  ',
+  });
+  assert.match(result.text, /Photo sent/);
+  assert.match(result.text, /Build release/);
+  assert.equal(delivered.length, 1);
+  assert.equal(delivered[0].sessionId, 'ses_2');
+  assert.equal(delivered[0].caption, 'Look at this');
+  assert.equal(delivered[0].media.fileId, 'photo_1');
+});
+
+test('a photo without a lead is refused before delivery', async () => {
+  let calls = 0;
+  const h = await makeHarness({ sendPhotos: async () => { calls += 1; } });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  const result = await h.commands.handlePhoto({
+    chatId: 100,
+    userId: 100,
+    media: { kind: 'photo', fileId: 'photo_1', mime: 'image/jpeg', name: 'photo.jpg' },
+  });
+  assert.match(result.text, /No Telegram lead/);
+  assert.equal(calls, 0);
+});
+
+test('album and image-document acknowledgements say what was sent', async () => {
+  const delivered = [];
+  const h = await makeHarness({ sendPhotos: async (args) => { delivered.push(args); } });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+
+  const album = await h.commands.handlePhoto({
+    chatId: 100,
+    userId: 100,
+    media: { kind: 'photo', fileId: 'photo_2', mime: 'image/jpeg', name: 'photo.jpg' },
+    album: true,
+  });
+  assert.match(album.text, /from an album/);
+
+  const document = await h.commands.handlePhoto({
+    chatId: 100,
+    userId: 100,
+    media: { kind: 'document', fileId: 'doc_1', mime: 'image/png', name: 'scan.png' },
+  });
+  assert.match(document.text, /Image sent/);
+  assert.equal(delivered[1].media.kind, 'document');
+});
+
+test('a failed photo delivery is a clear reply, not a crash', async () => {
+  const h = await makeHarness({
+    sendPhotos: async () => {
+      throw new Error('OpenChamber refused the photo (HTTP 400).');
+    },
+  });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+  const result = await h.commands.handlePhoto({
+    chatId: 100,
+    userId: 100,
+    media: { kind: 'photo', fileId: 'photo_3', mime: 'image/jpeg', name: 'photo.jpg' },
+  });
+  assert.match(result.text, /Photo not sent/);
+  assert.match(result.text, /HTTP 400/);
 });
 
 test('a lead scopes /status and /sessions', async () => {

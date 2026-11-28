@@ -24,6 +24,9 @@ const {
   formatVoiceEmpty,
   formatVoiceUnavailable,
   formatVoiceSent,
+  formatPhotoNoLead,
+  formatPhotoError,
+  formatPhotoSent,
   formatInvalidCommand,
   formatError,
 } = require('./format');
@@ -73,6 +76,7 @@ const createCommands = ({
   answerEngine,
   menu = null,
   transcribeVoice = null,
+  sendPhotos = null,
   logger,
   getSettings = () => ({}),
   clock = Date.now,
@@ -310,6 +314,32 @@ const createCommands = ({
     return reply(formatVoiceSent({ title: lead.title, text: transcript }));
   };
 
+  const handlePhoto = async ({ chatId, userId, media, caption = '', album = false }) => {
+    if (!isAllowed({ userId, chatId })) return null;
+    if (!withinChatRate(chatId)) return null;
+    const lead = leadSession();
+    if (!lead.sessionId) return reply(formatPhotoNoLead());
+    if (typeof sendPhotos !== 'function') {
+      return reply(formatPhotoError('Photo delivery is not configured in this Telegram Desk build.'));
+    }
+    try {
+      await sendPhotos({
+        sessionId: lead.sessionId,
+        media,
+        caption: String(caption ?? '').trim(),
+        album: album === true,
+      });
+    } catch (error) {
+      logger?.warn('Photo delivery failed', { code: error?.code, status: error?.status });
+      return reply(formatPhotoError(error?.message || 'Could not attach the image.'));
+    }
+    return reply(formatPhotoSent({
+      title: lead.title,
+      album: album === true,
+      document: media?.kind === 'document',
+    }));
+  };
+
   const handleCommand = async ({ chatId, userId, command, args, rest, messageId }) => {
     const lead = leadSession();
     if (lead.paused && ['/status', '/sessions', '/new', '/digest'].includes(command)) {
@@ -461,6 +491,7 @@ const createCommands = ({
     handleMessage,
     handleReply,
     handleVoice,
+    handlePhoto,
     handleCommand,
     listSessions,
     isAllowed,

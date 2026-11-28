@@ -406,6 +406,36 @@ other digest lead are `Use: …` candidates. The selection is `state.lead.sessio
 is shared by both surfaces. No model call is made, no digest is written, and the lead session
 is only opened, never changed. A digest-less session is refused with `404 LEAD_NOT_FOUND`.
 
+### 4.8 Photos
+
+```
+message.photo / image document
+        │  largest photo or image/* document
+        ▼
+getFile ── download (10 MB photo / 20 MB document)
+        │
+        ▼
+<data dir>/media/<uuid>.<ext>  (0600, pruned after 1 hour)
+        │  file: URL (fallback: data: URL on 400/422)
+        ▼
+POST /api/session/<leadId>/prompt?directory=<dir>
+     files: [{ uri, name }], text: caption or default
+        │
+        ▼
+ack: Photo/Image sent to <lead>
+```
+
+The app prompt API is the same `/api/session/:sessionID/prompt` route the web client uses;
+its `files` entries are `{ uri, name }` and accept a server `file:` URL or a `data:` URL.
+The service does not use `sessions.send` for photos and never degrades an image to a text
+path. The lead's directory is read from `GET /api/session/:id` and sent both as the
+`directory` query and `x-opencode-directory` header. A missing lead, an unavailable app,
+a refused prompt and a size failure are normal replies, not thrown updates.
+
+Album items arrive as separate Telegram updates; each is processed and noted as an album
+item rather than buffered, so a crash cannot lose the whole group. A non-image document is
+ignored. The temp file is local; download caps and the one-hour prune bound it.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.

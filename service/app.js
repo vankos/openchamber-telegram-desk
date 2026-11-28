@@ -12,6 +12,7 @@ const { createChamberControlClient } = require('./lib/cc');
 const { createChamberMenu } = require('./lib/menu');
 const { createTelegramClient } = require('./lib/telegram');
 const { createVoiceTranscriber } = require('./lib/voice');
+const { createPhotoSender } = require('./lib/photos');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
 const { probeLeadPresence } = require('./lib/lead-validation');
@@ -80,6 +81,7 @@ const createDeskService = ({
   ccOverride = null,
   menuOverride = null,
   voiceOverride = null,
+  photoOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
   const insecure = env.TELEGRAM_DESK_ALLOW_INSECURE === '1';
@@ -114,6 +116,14 @@ const createDeskService = ({
   const voice = voiceOverride ?? createVoiceTranscriber({
     telegram,
     env,
+    fetchImpl,
+    logger: log,
+    clock,
+  });
+  const photos = photoOverride ?? createPhotoSender({
+    telegram,
+    env,
+    dataDir,
     fetchImpl,
     logger: log,
     clock,
@@ -187,6 +197,7 @@ const createDeskService = ({
     answerEngine,
     menu,
     transcribeVoice: typeof voice?.transcribe === 'function' ? (args) => voice.transcribe(args) : null,
+    sendPhotos: typeof photos?.sendPhoto === 'function' ? (args) => photos.sendPhoto(args) : null,
     logger: log,
     getSettings: () => settings,
     clock,
@@ -598,11 +609,41 @@ const createDeskService = ({
     sendJson(res, 404, { ok: false, error: 'not found' });
   };
 
+  const imageMessage = (message) => {
+    const photos = Array.isArray(message?.photo) ? message.photo : [];
+    const photo = photos.reduce((best, item) => {
+      if (!item?.file_id) return best;
+      if (!best) return item;
+      return (item.width || 0) * (item.height || 0) >= (best.width || 0) * (best.height || 0) ? item : best;
+    }, null);
+    if (photo) {
+      return {
+        kind: 'photo',
+        fileId: photo.file_id,
+        mime: 'image/jpeg',
+        name: 'photo.jpg',
+        size: photo.file_size,
+      };
+    }
+    const document = message?.document;
+    if (document?.file_id && typeof document.mime_type === 'string' && document.mime_type.startsWith('image/')) {
+      return {
+        kind: 'document',
+        fileId: document.file_id,
+        mime: document.mime_type,
+        name: document.file_name || '',
+        size: document.file_size,
+      };
+    }
+    return null;
+  };
+
   const handleMessageUpdate = async (message) => {
     if (!message?.chat || !message.from || message.from.is_bot) return;
     const text = typeof message.text === 'string' ? message.text : '';
     const voice = message.voice && typeof message.voice === 'object' ? message.voice : null;
-    if (!text.trim() && !voice) return;
+    const image = imageMessage(message);
+    if (!text.trim() && !voice && !image) return;
     const repliedFrom = message.reply_to_message?.from;
     const isOurBot = Boolean(repliedFrom?.is_bot) && (
       !botInfo
@@ -626,21 +667,29 @@ const createDeskService = ({
         return;
       }
     }
-    const result = voice && !text.trim()
-      ? await commands.handleVoice({
+    const result = image && !text.trim()
+      ? await commands.handlePhoto({
         chatId: message.chat.id,
         userId: message.from.id,
-        voice,
+        media: image,
+        caption: message.caption,
+        album: Boolean(message.media_group_id),
       })
-      : await commands.handleMessage({
-        chatId: message.chat.id,
-        userId: message.from.id,
-        text,
-        isPrivate: message.chat.type === 'private',
-        chatType: message.chat.type,
-        replyToMessageId: replyTo,
-        botUsername: botInfo?.username ?? null,
-      });
+      : voice && !text.trim()
+        ? await commands.handleVoice({
+          chatId: message.chat.id,
+          userId: message.from.id,
+          voice,
+        })
+        : await commands.handleMessage({
+          chatId: message.chat.id,
+          userId: message.from.id,
+          text,
+          isPrivate: message.chat.type === 'private',
+          chatType: message.chat.type,
+          replyToMessageId: replyTo,
+          botUsername: botInfo?.username ?? null,
+        });
     if (!result) return;
     if (result.quiet) return;
     try {

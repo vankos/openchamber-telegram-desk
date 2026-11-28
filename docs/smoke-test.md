@@ -153,6 +153,17 @@ If the agent opens an answerable page:
   transcript in the lead, and the bot keeps working. Reinstall the model afterward.
 - On a machine without ffmpeg, a voice note — expected: “Voice notes need ffmpeg …”; no
   crash and no message to the lead.
+- With a lead set, send a photo with the caption “Photo delivery test” — expected:
+  “📷 Photo sent …” and the lead receives a real image attachment with the caption, not a
+  path in text. Send a second photo without a caption — expected: the default “Photo from
+  Telegram.” caption.
+- Send two photos as one album — expected: each arrives as an image with “Photo from a
+  Telegram album.” (or its caption) and one ack per item.
+- Send an image document (JPEG/PNG) with a caption — expected: “🖼 Image sent …” and the lead
+  receives the image with its filename. A PDF or other non-image document is ignored.
+- Without a lead, send a photo — expected: “📷 No Telegram lead” and nothing reaches a
+  session. Stop the local app prompt API (or use a temporary broken app URL) only if testing
+  the error path; expected: “📷 Photo not sent”, no crash.
 - `/digest` — expected: busy/waiting/idle counts, pending answers and recent turns.
 - `/unpair` in a paired private chat — expected: removed from paired chats; if the settings
   allowlist still contains the ID, the response says it is still allowed.
