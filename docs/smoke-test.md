@@ -125,8 +125,11 @@ If the agent opens an answerable page:
    follow-up; expected: the text reaches the session.
 4. Switch to `active`, send a plain message to the lead so the session becomes active,
    finish it, and confirm the notice still arrives.
-5. Check the 20-second per-session cooldown: two quick finished events should not produce
-   two messages.
+5. With the lead bound, finish two turns in quick succession (or send two `turn-finished`
+   events for the lead within 20 s); expected: both notices arrive and neither is recorded
+   as `per-session cooldown`. Without a lead, finish two quick turns from the same
+   top-level session; expected: the old 20-second per-session cooldown still keeps the
+   second notice out.
 6. Switch the panel mode to `off`; finish another turn; expected: no message. `/digest`
    still records the event.
 7. Switch to `all`; finish a session that was never touched from Telegram; expected: a

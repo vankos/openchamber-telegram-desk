@@ -258,6 +258,13 @@ const createSessionEvents = ({
     if (currentMode() === 'active' && !store.isWatched(request.event.session.id)) {
       return { ok: false, reason: 'session is not active' };
     }
+    // In single-lead mode only the bound lead can reach Telegram. The
+    // per-session and global anti-spam cooldowns would then suppress the one
+    // session the user explicitly chose, so they do not apply to the lead.
+    // Outbox pacing and Telegram 429 handling still protect the chat.
+    if (store.state.leadSessionId && request.event.session.id === store.state.leadSessionId) {
+      return { ok: true };
+    }
     const now = clock();
     const recent = store.state.recentEvents.filter((entry) => entry.id !== request.event.id);
     const sameSession = recent.some((entry) => entry.sessionId === request.event.session.id

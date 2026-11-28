@@ -492,7 +492,8 @@ anything. `/digest` remains lead-scoped, and event cards stay lead-only.
   reads `runtime.json` into memory, uses it only as a local bearer, and never writes it to
   state, messages or logs. CC error bodies go through the same redaction as other errors.
 - **Rate limits.** Per-chat command and callback token buckets; per-session and global
-  notification cooldowns; outbox pacing. Telegram 429 `retry_after` is honoured. OpenChamber
+  notification cooldowns when no lead is bound; outbox pacing. The bound lead bypasses the
+  notification cooldowns. Telegram 429 `retry_after` is honoured. OpenChamber
   also limits a service to 60 prompts an hour; `/new`, plain messages to the lead and replies
   share that budget.
 - **No transcript logs.** Logs contain IDs, types and error codes, not message bodies or
@@ -523,7 +524,8 @@ it continues the session.
 
 Notification modes (checked only after the lead gate):
 
-- `all` (default) — every top-level turn finish/failure, still under the cooldowns below.
+- `all` (default) — every top-level turn finish/failure, after the mode checks; the bound
+  lead bypasses the cooldowns below.
 - `active` — only sessions that asked a question, requested a permission, were messaged
   from Telegram, or had a Telegram reply in the last 24 h.
 - `off` — no turn notifications.
@@ -532,8 +534,11 @@ When `leadSessionId` is set, the gate applies first, so none of these modes can 
 session. A paused binding (`leadPaused` with no id) ignores all session events until the
 panel binds a new lead.
 
-A session finish is additionally suppressed for 20 s per session and 10 per minute
-globally. The event is still recorded in `/digest`.
+Without a lead, a session finish is additionally suppressed for 20 s per session and 10 per
+minute globally. With a lead bound, that lead bypasses both limits: it is the only session
+that can deliver, so suppressing it would only hide the user's chosen session. Outbox pacing
+and Telegram 429 `retry_after` still apply. The event is still recorded in `/digest` even
+when a mode or a remaining gate suppresses it.
 
 A finished turn is one Telegram rich message with the agent's Markdown when the reply fits
 the 32k rich-message cap; otherwise, or when Telegram refuses the rich message, the same

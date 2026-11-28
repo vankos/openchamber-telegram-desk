@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.6.0. The design and the SDK constraints are in
+Status: v1.6.1. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 207 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 210 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -36,7 +36,9 @@ requested.
   OpenChamber on purpose.
 - **Turn notices.** Finished turns send the agent's full reply, formatted as a Telegram rich
   message when it fits (32k characters) or split across ordinary messages otherwise. Failed
-  turns send a short error card. Per-session and global cooldowns apply. The default mode is
+  turns send a short error card. Per-session and global cooldowns apply when no lead is
+  bound; the bound lead's notices bypass both so fast consecutive lead turns are delivered
+  (outbox pacing and Telegram 429 handling still apply). The default mode is
   `all`; switch to `active` to hear only from sessions that recently interacted with
   Telegram, or `off`.
 - **Reply routing.** Reply to any bot message and the text goes to the session it belongs
@@ -166,6 +168,8 @@ the 3-second poll retries. **Set** and **Clear lead** behave as before. While a 
 - only its `question-asked`, `permission-asked`, `turn-finished` and `turn-failed` events
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,
   forms, permissions or queued messages;
+- the lead's turn notices bypass the per-session and global notification cooldowns; those
+  anti-spam limits still apply when no lead is bound;
 - `/status` and `/sessions` are work views: the lead is a small header line, and other
   busy/waiting sessions and Crew work still show; `/digest` targets the lead. `/new`
   explains that the task should be sent as a plain message to the lead; plain text that
@@ -440,7 +444,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (207 tests)
+npm test          # node:test unit + smoke tests (210 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

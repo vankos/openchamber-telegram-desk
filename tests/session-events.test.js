@@ -178,6 +178,74 @@ test('turn-finished notifies only watched sessions in active mode', async () => 
   assert.match(h.sent[0].text, /Watched/);
 });
 
+test('the bound lead delivers two quick turn-finished notices', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  h.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
+  h.store.touchSession('ses_lead', { title: 'Lead session', status: 'busy' });
+
+  const first = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
+  first.event.at = h.now() - 18_000;
+  first.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'first', replyTruncated: false };
+  await h.events.handle(first);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1);
+  assert.equal(h.store.state.recentEvents.find((entry) => entry.id === first.event.id).delivery, 'sent');
+
+  const second = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
+  second.event.at = h.now();
+  second.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'second', replyTruncated: false };
+  await h.events.handle(second);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 2, 'the 20-second per-session cooldown must not suppress the lead');
+  assert.match(h.sent[0].text, /first/);
+  assert.match(h.sent[1].text, /second/);
+  assert.equal(h.store.state.recentEvents.find((entry) => entry.id === second.event.id).delivery, 'sent');
+});
+
+test('without a lead the per-session cooldown still suppresses a quick repeat', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  const first = baseEvent('turn-finished');
+  first.event.at = h.now() - 18_000;
+  first.content = { type: 'turn-finished', sessionTitle: 'Background', reply: 'first', replyTruncated: false };
+  await h.events.handle(first);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1);
+
+  const second = baseEvent('turn-finished');
+  second.event.at = h.now();
+  second.content = { type: 'turn-finished', sessionTitle: 'Background', reply: 'second', replyTruncated: false };
+  await h.events.handle(second);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1);
+  const recent = h.store.state.recentEvents.find((entry) => entry.id === second.event.id);
+  assert.equal(recent.delivery, 'suppressed');
+  assert.equal(recent.detail, 'per-session cooldown');
+});
+
+test('the bound lead bypasses the global rate limit too', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  h.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
+  h.store.state.recentEvents = Array.from({ length: 10 }, (_, index) => ({
+    id: `evt_old_${index}`,
+    type: 'turn-finished',
+    sessionId: 'ses_other',
+    at: h.now() - 1_000,
+    delivery: 'sent',
+  }));
+  const request = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
+  request.event.at = h.now();
+  request.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'after the limit', replyTruncated: false };
+  await h.events.handle(request);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0].text, /after the limit/);
+});
+
 test('turn-finished sends a rich message when Telegram supports it', async () => {
   const h = await makeHarness({ notifySetting: 'all', rich: true });
   const request = baseEvent('turn-finished');
