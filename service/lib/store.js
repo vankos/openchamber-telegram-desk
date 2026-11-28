@@ -39,6 +39,8 @@ const defaultState = () => ({
     notified: {},
     lastPollAt: 0,
     lastSentAt: 0,
+    wakes: 0,
+    lastWakeAt: 0,
     lastError: null,
   },
   preferences: { notifyMode: null },
@@ -158,9 +160,10 @@ class Store {
     for (const [id, finishedAt] of Object.entries(notices.notified)) {
       if (!Number.isFinite(finishedAt) || finishedAt <= 0) delete notices.notified[id];
     }
-    for (const key of ['lastPollAt', 'lastSentAt']) {
+    for (const key of ['lastPollAt', 'lastSentAt', 'lastWakeAt']) {
       if (!Number.isFinite(notices[key]) || notices[key] < 0) notices[key] = 0;
     }
+    if (!Number.isFinite(notices.wakes) || notices.wakes < 0) notices.wakes = 0;
     if (typeof notices.lastError !== 'string' || !notices.lastError.trim()) notices.lastError = null;
     if (!isObject(state.preferences)) state.preferences = { notifyMode: null };
     if (!['all', 'active', 'off', null].includes(state.preferences.notifyMode)) state.preferences.notifyMode = null;
@@ -537,7 +540,6 @@ class Store {
     if (!Number.isFinite(when) || when <= 0) return;
     state.notified[taskId] = when;
     state.cursor = Math.max(state.cursor, when);
-    state.lastSentAt = at;
     state.lastPollAt = at;
     state.lastError = null;
     const keys = Object.keys(state.notified);
@@ -559,6 +561,15 @@ class Store {
     state.lastError = typeof error === 'string' && error.trim() ? error.trim().slice(0, 500) : null;
   }
 
+  recordCrewWake(at = this.clock()) {
+    const state = this.state.crewNotices;
+    state.wakes += 1;
+    state.lastWakeAt = Number.isFinite(at) && at > 0 ? at : this.clock();
+    state.lastPollAt = state.lastWakeAt;
+    state.lastError = null;
+    this.touch();
+  }
+
   crewNoticesStatus() {
     const state = this.state.crewNotices;
     return {
@@ -566,9 +577,10 @@ class Store {
       initialized: state.initialized === true,
       cursor: state.cursor,
       lastPollAt: state.lastPollAt,
-      lastSentAt: state.lastSentAt,
+      lastWakeAt: state.lastWakeAt,
+      wakes: state.wakes,
       lastError: state.lastError,
-      sent: Object.keys(state.notified).length,
+      handled: Object.keys(state.notified).length,
     };
   }
 

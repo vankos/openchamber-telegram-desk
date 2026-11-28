@@ -172,23 +172,16 @@ const createDeskService = ({
     },
   });
 
-  // Crew task completion notices reuse the CC client and the outbox. The chat
-  // is the primary (bound) chat and only while it is in the effective
-  // allowlist, so a removed chat never receives notices.
+  // Crew completion wakes the bound lead through the normal host send path.
+  // There is no direct chat message: only the lead talks to the user.
   const crewNotices = crewNoticesOverride ?? createCrewNotices({
     store,
     cc,
-    outbox,
+    host,
     logger: log,
     clock,
     intervalMs: Number(env.TELEGRAM_DESK_CREW_NOTICE_INTERVAL_MS) || undefined,
-    getChatId: () => {
-      if (!settingsReady) return null;
-      const id = store.state.primaryChatId;
-      if (!Number.isSafeInteger(id) || id === 0) return null;
-      if (!effectiveIds(settings.settingsAllowlist, store.state.pairedIds).includes(id)) return null;
-      return id;
-    },
+    getLeadSessionId: () => store.state.leadSessionId,
   });
 
   sessionEvents = createSessionEvents({

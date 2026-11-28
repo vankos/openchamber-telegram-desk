@@ -398,7 +398,7 @@ const createCommands = ({
         const snapshot = await workSnapshot();
         const notices = typeof store.crewNoticesStatus === 'function' ? store.crewNoticesStatus() : null;
         const noticeHint = notices
-          ? `Crew task notices: ${notices.enabled ? 'on' : 'off'} — toggle in the Telegram Desk panel.`
+          ? `Crew task wakes: ${notices.enabled ? 'on — the Telegram lead is prompted' : 'off'} · toggle in the Telegram Desk panel.`
           : null;
         return reply(formatStatus({ ...snapshot, now: clock(), noticeHint }));
       }

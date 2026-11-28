@@ -243,14 +243,16 @@ const renderCrewNotify = (status) => {
   const notices = status?.crewNotices;
   const toggle = $('crew-notify-toggle');
   if (toggle && !state.crewNotifySaving) toggle.checked = notices ? notices.enabled !== false : true;
+  const lead = status?.lead;
   if (!notices) {
-    setText('crew-notify-hint', 'When a Crew task finishes, send one message here with its title, workers, outcome, duration and a short summary.');
+    setText('crew-notify-hint', 'When a Crew task finishes, send one prompt to the Telegram lead so it can tell you in its own words. Crew keeps the full report.');
     return;
   }
-  const when = notices.lastPollAt ? `last check ${relative(notices.lastPollAt)}` : 'no check yet';
-  const sent = notices.sent ? ` · ${notices.sent} sent` : '';
+  const when = notices.lastWakeAt ? `last wake ${relative(notices.lastWakeAt)}` : 'no wake yet';
+  const wakes = notices.wakes ? ` · ${notices.wakes} wake${notices.wakes === 1 ? '' : 's'}` : '';
+  const noLead = notices.enabled && !lead?.sessionId ? ' · no Telegram lead bound, nothing is sent' : '';
   const error = notices.lastError ? ` · ${notices.lastError}` : '';
-  setText('crew-notify-hint', `When a Crew task finishes, send one message here with its title, workers, outcome, duration and a short summary. ${notices.enabled ? 'On' : 'Off'} · ${when}${sent}${error}`);
+  setText('crew-notify-hint', `When a Crew task finishes, send one prompt to the Telegram lead so it can tell you in its own words. Crew keeps the full report. ${notices.enabled ? 'On' : 'Off'} · ${when}${wakes}${noLead}${error}`);
 };
 
 const sidecarText = (sidecar) => {
@@ -738,8 +740,8 @@ const changeCrewNotify = async () => {
     if (result.status === 200 && result.body.ok) {
       if (state.status) state.status.crewNotices = result.body.crewNotices;
       setResult('crew-notify-result', enabled
-        ? 'On. New Crew completions will arrive here.'
-        : 'Off. Crew completions stay in Chamber Control.');
+        ? 'On. The Telegram lead will be prompted when Crew tasks finish.'
+        : 'Off. Crew completions stay in Crew.');
       renderCrewNotify(state.status);
       await loadStatus();
     } else {

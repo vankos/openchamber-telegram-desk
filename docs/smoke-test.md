@@ -136,25 +136,31 @@ If the agent opens an answerable page:
 7. Switch to `all`; finish a session that was never touched from Telegram; expected: a
    notice.
 
-### Crew task completion notices
+### Crew completion wakes
 
-1. With Chamber Control installed and the panel's **Crew task notifications** on (the
-   default), dispatch a Crew task and let it finish. Wait up to 45 seconds.
-2. Expected: exactly one message `✅ Crew task done` with the task title, `Workers: A, B`
-   (every participant, the assignee first), `Outcome: done · <duration>` and a summary
-   clipped to 500 characters; no continue-session footer. A failed task sends
-   `❌ Crew task failed` with its outcome/error and the same Workers line.
-3. Restart the Telegram Desk service (or trigger the next poll). Expected: no duplicate
-   message for the same task.
-4. On a fresh state with old finished Crew tasks, the first poll only seeds the watermark;
-   expected: no backlog of messages. Dispatch another task; expected: its completion
-   arrives.
-5. Turn **Crew task notifications** off in the panel. Finish a task; expected: no message
-   and `/status` says `Crew task notices: off`. Turn it back on; expected: tasks finished
-   while it was off are not replayed, and the next new completion arrives.
-6. Stop Chamber Control and wait for a poll. Expected: the bot keeps answering, no crash,
-   and the panel hint shows the Chamber Control error. Start it again; expected: the next
-   poll resumes notices without duplicates.
+1. With Chamber Control installed, a Telegram lead bound, and the panel's **Wake lead on
+   Crew task completion** on (the default), dispatch a Crew task and let it finish. Wait up
+   to 45 seconds.
+2. Expected: **no new Telegram message from Telegram Desk** for the completion; instead the
+   lead session gets one prompt that lists the task id, title, `Workers: A, B` (every
+   participant), `Outcome: done · <duration>` and a summary clipped to 500 characters, and
+   asks it to tell the user in its own words, read `crew report <taskId>` if needed and
+   include proof photos only if useful. A failed task appears as `Outcome: failed` with its
+   error summary.
+3. Finish two tasks before one poll. Expected: one batched prompt listing both, not two.
+4. Restart the Telegram Desk service (or trigger the next poll). Expected: no duplicate
+   wake for the same task.
+5. On a fresh state with old finished Crew tasks, the first poll only seeds the watermark;
+   expected: no backlog prompt. Finish another task; expected: its wake arrives.
+6. Turn **Wake lead on Crew task completion** off in the panel. Finish a task; expected: no
+   prompt and `/status` says `Crew task wakes: off`. Turn it back on; expected: tasks
+   finished while it was off are not replayed, and the next new completion wakes the lead.
+7. Clear the Telegram lead. Finish a task; expected: no prompt and no error in the chat,
+   and the panel hint says no lead is bound. Bind a lead; expected: no backlog, and the next
+   completion wakes it.
+8. Stop Chamber Control and wait for a poll. Expected: the bot keeps answering, no crash,
+   the panel hint shows the Chamber Control error, and the full reports remain in Crew.
+   Start it again; expected: the next poll resumes wakes without duplicates.
 
 ### Photos in a lead reply
 

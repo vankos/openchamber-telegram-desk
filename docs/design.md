@@ -517,7 +517,7 @@ truncated to 1,000 characters and kept only in memory; it is never written to st
 and clears on restart. Both routes are bearer-protected and return no bot token or secret;
 the sidecar URL is redacted of userinfo, query and hash before display.
 
-### 4.11 Crew task completion notices
+### 4.11 Crew completion wakes
 
 ```
 POST /crew-notify (bearer) ── { enabled: boolean }
@@ -528,20 +528,25 @@ every 45 s (TELEGRAM_DESK_CREW_NOTICE_INTERVAL_MS, min 5 s)
         │
         ├─ cc.crewTasks({ status: 'done,failed', limit: 100 })
         │      └─ CC down ── record lastError, silent retry, no crash
-        ├─ first successful poll ── seed cursor past every finishedAt, send nothing
+        ├─ first successful poll ── seed cursor past every finishedAt, wake nobody
         ├─ later poll ── tasks finishedAt ≥ cursor, id not in notified, ≤ 7 days old
-        │      └─ outbox.enqueue(kind: 'crew', chatId: primary) ── one message each
-        └─ mark notified: cursor + task id persisted in state.json
+        │      ├─ no lead ── consume the batch silently, Crew keeps the reports
+        │      └─ host.sessions.send(leadSessionId, onePrompt) ── one wake per batch
+        └─ mark notified: cursor + task ids + wake counter persisted in state.json
 ```
 
-The message is built by `formatCrewTaskNotice`: title, the canonical `Workers: A, B`, the
-outcome and duration, and the report summary clipped to 500 characters. A failed task says
-`❌ Crew task failed`; there is no continue-session footer and no reply prompt. Notices go
-to `primaryChatId` only while it is in the effective allowlist, and use the normal outbox,
-so a Telegram 429 or a transient failure retries with the existing pacing. The watermark
-suppresses duplicates across an overlapping poll and a restart; a task finished after the
-last check is caught up once. The panel toggle is stored as `crewNotices.enabled` (default
-on) and `/status` prints its state.
+One prompt lists every task in the batch: id, title, the canonical `Workers: A, B`, the
+outcome and duration, and the report summary clipped to 500 characters. It tells the lead to
+read `crew report <taskId>` when needed, then tell the user in its own words what finished,
+and to include proof photos only if useful. Failed tasks are included with `Outcome:
+failed`. There is no outbox call and no direct chat message: only the lead talks to the
+user, so the raw worker report never reaches Telegram. The send uses the same host
+`sessions.send` path as a plain Telegram message; a failure records `lastError` and leaves
+the tasks unmarked so the next poll retries. The watermark suppresses duplicates across an
+overlapping poll and a restart; a task finished after the last check is caught up once. A
+missing lead is silent and consumes the batch, so binding a lead later does not replay a
+backlog. The panel toggle **Wake lead on Crew task completion** is stored as
+`crewNotices.enabled` (default on); `/status` prints `Crew task wakes: on|off`.
 
 ### 4.12 Outbound photos from a lead reply
 
