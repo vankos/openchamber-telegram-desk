@@ -26,6 +26,7 @@ const makeTask = (overrides = {}) => ({
   ],
   startedAt: TASK_START,
   finishedAt: TASK_START + 60_000,
+  review: { enabled: true, status: 'accepted', verdict: 'accept', round: 1 },
   report: {
     outcome: 'done',
     summary: 'The voice card ships.',
@@ -215,7 +216,7 @@ test('a task finished after the previous check is caught up once', async () => {
   }
 });
 
-test('a failed task wakes the lead with the failed outcome and error summary', async () => {
+test('an escalated failed task wakes the lead with the QA findings', async () => {
   const h = await setup();
   try {
     await h.notices.poll();
@@ -226,6 +227,7 @@ test('a failed task wakes the lead with the failed outcome and error summary', a
       status: 'failed',
       outcome: null,
       error: 'npm test exit 1',
+      review: { status: 'escalated', verdict: 'reject', round: 2, findings: 'The suite is red.' },
       finishedAt: h.now() - 10_000,
       startedAt: h.now() - 40_000,
       report: { outcome: 'failed', summary: 'The suite is red.', workers: [{ id: 'wrk_a', name: 'Ada' }] },
@@ -236,6 +238,7 @@ test('a failed task wakes the lead with the failed outcome and error summary', a
     assert.match(prompt, /Outcome: failed/);
     assert.match(prompt, /Workers: Ada/);
     assert.match(prompt, /The suite is red/);
+    assert.match(prompt, /Review: escalated/);
   } finally {
     await cleanup(h);
   }
@@ -345,7 +348,7 @@ test('the prompt stays bounded and clips a long summary', () => {
   assert.match(prompt, /Workers: Ada, Bea/);
 });
 
-test('a review task is skipped and only the accepted or escalated original wakes the lead', async () => {
+test('only an accepted done or escalated failed task wakes the lead', async () => {
   const h = await setup();
   try {
     await h.notices.poll();
@@ -376,18 +379,62 @@ test('a review task is skipped and only the accepted or escalated original wakes
       finishedAt: h.now() - 10_000,
       startedAt: h.now() - 70_000,
     });
-    h.setTasks([accepted, reviewTask, escalated]);
+    const failedPending = makeTask({
+      id: 'ctask_failed_pending',
+      title: 'Raw executor failure',
+      status: 'failed',
+      outcome: null,
+      error: 'turn failed before review',
+      review: { status: 'pending' },
+      finishedAt: h.now() - 9_000,
+      startedAt: h.now() - 50_000,
+    });
+    const noReview = makeTask({
+      id: 'ctask_no_review',
+      title: 'No review completion',
+      review: { enabled: false, status: 'disabled' },
+      finishedAt: h.now() - 8_000,
+      startedAt: h.now() - 40_000,
+    });
+    const skipped = makeTask({
+      id: 'ctask_skipped',
+      title: 'Skipped review completion',
+      review: { enabled: false, status: 'skipped', reason: 'no QA reviewer registered' },
+      finishedAt: h.now() - 7_000,
+      startedAt: h.now() - 30_000,
+    });
+    const legacy = makeTask({
+      id: 'ctask_legacy',
+      title: 'Legacy done without review',
+      review: undefined,
+      finishedAt: h.now() - 6_000,
+      startedAt: h.now() - 20_000,
+    });
+    const legacyFailed = makeTask({
+      id: 'ctask_legacy_failed',
+      title: 'Legacy failed without review',
+      status: 'failed',
+      outcome: null,
+      error: 'old failure',
+      review: undefined,
+      finishedAt: h.now() - 5_000,
+      startedAt: h.now() - 15_000,
+    });
+    h.setTasks([accepted, reviewTask, escalated, failedPending, noReview, skipped, legacy, legacyFailed]);
 
     const result = await h.notices.poll();
     assert.equal(result.woke, 1);
-    assert.equal(result.tasks, 2, 'the review task is not a lead-facing completion');
+    assert.equal(result.tasks, 2, 'only the accepted original and the escalated failure are lead-facing');
     assert.equal(h.sends.length, 1);
     const prompt = h.sends[0].prompt;
     assert.match(prompt, /id: ctask_accepted/);
     assert.match(prompt, /id: ctask_escalated/);
-    assert.doesNotMatch(prompt, /id: ctask_review/);
+    for (const excluded of ['ctask_review', 'ctask_failed_pending', 'ctask_no_review', 'ctask_skipped', 'ctask_legacy', 'ctask_legacy_failed']) {
+      assert.doesNotMatch(prompt, new RegExp(`id: ${excluded}`), `${excluded} must not wake the lead`);
+    }
     assert.match(prompt, /Review: accepted/);
     assert.match(prompt, /Review: escalated · reject/);
+    assert.match(prompt, /Outcome: failed/);
     assert.match(prompt, /still broken/);
     assert.match(prompt, /Workers: Ada, Quinn/);
   } finally {

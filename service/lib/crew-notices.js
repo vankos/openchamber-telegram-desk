@@ -34,6 +34,20 @@ const crewWorkersLine = (task) => {
   return `Workers: ${names.length ? names.join(', ') : '—'}`;
 };
 
+/**
+ * Strict lead-facing completion policy. QA review tasks are internal steps and
+ * never wake the lead. A done task must have passed QA (review.status accepted)
+ * and a failed task must be the QA escalation; legacy done/failed tasks without
+ * that review state, raw executor failures, --no-review and skipped reviews are
+ * not lead-facing completions.
+ */
+const wakeEligible = (task) => {
+  if (!task || task.reviewOf) return false;
+  if (task.status === 'done') return task.review?.status === 'accepted';
+  if (task.status === 'failed') return task.review?.status === 'escalated';
+  return false;
+};
+
 const durationOf = (task) => {
   const startedAt = Number(task?.startedAt || task?.createdAt);
   const finishedAt = Number(task?.finishedAt);
@@ -61,10 +75,13 @@ const formatCrewWakePrompt = (tasks = [], { now = Date.now() } = {}) => {
     '',
   ];
   tasks.forEach((task, index) => {
-    const failed = task.status === 'failed' || task.outcome === 'failed' || task.report?.outcome === 'failed';
-    const outcome = task.report?.outcome || task.outcome || task.status || 'unknown';
-    const duration = durationOf(task);
     const review = task.review;
+    const failed = task.status === 'failed' || task.outcome === 'failed' || task.report?.outcome === 'failed'
+      || review?.status === 'escalated';
+    const outcome = review?.status === 'escalated'
+      ? 'failed'
+      : (task.report?.outcome || task.outcome || task.status || 'unknown');
+    const duration = durationOf(task);
     const reviewFindings = review?.status === 'escalated' ? clip(review.findings, SUMMARY_MAX) : '';
     const summary = clip(reviewFindings || task.report?.summary || (failed ? task.error : '') || '', SUMMARY_MAX);
     lines.push(
@@ -168,9 +185,7 @@ const createCrewNotices = ({
       const fresh = eligible
         .filter((entry) => entry.finishedAt >= notices.cursor)
         .filter((entry) => !store.crewTaskNotified(entry.task.id))
-        // A QA review task is an internal step, not work the lead should report;
-        // only the accepted original or its escalated failure wakes the lead.
-        .filter((entry) => !entry.task.reviewOf)
+        .filter((entry) => wakeEligible(entry.task))
         .filter((entry) => now - entry.finishedAt <= maxAgeMs)
         .sort((left, right) => left.finishedAt - right.finishedAt)
         .slice(0, Math.max(1, maxPerPoll));

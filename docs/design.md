@@ -540,9 +540,12 @@ outcome and duration, and the report summary clipped to 500 characters. It tells
 read `crew report <taskId>` when needed, then tell the user in its own words what finished,
 and to include proof photos only if useful. Failed tasks are included with `Outcome:
 failed`. A Crew task in `review` is not `done`, so it stays out of the poll; QA review tasks
-(`reviewOf`) are skipped explicitly. Only an accepted original (with QA in `Workers`) or an
-escalated failure wakes the lead, and the prompt carries the `Review:` state plus the QA
-findings for an escalation. There is no outbox call and no direct chat message: only the lead talks to the
+(`reviewOf`) are skipped explicitly. The lead is woken only for a `done` task with
+`review.status === 'accepted'` or a `failed` task with `review.status === 'escalated'`;
+legacy done tasks without a review field, `--no-review`/`disabled`, skipped reviews and raw
+executor failures with `review.pending` are excluded. The accepted prompt shows `Review:
+accepted` and `Workers` with QA; an escalation carries `Review: escalated · reject` and the
+QA findings. There is no outbox call and no direct chat message: only the lead talks to the
 user, so the raw worker report never reaches Telegram. The send uses the same host
 `sessions.send` path as a plain Telegram message; a failure records `lastError` and leaves
 the tasks unmarked so the next poll retries. The watermark suppresses duplicates across an

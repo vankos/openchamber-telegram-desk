@@ -9,7 +9,7 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.13.1. The design and the SDK constraints are in
+Status: v1.13.2. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The suite has 266 tests.
 
@@ -365,11 +365,13 @@ include proof photos only when useful. Failed tasks are listed with `Outcome: fa
 their error summary. One prompt covers the whole poll batch (up to 10 tasks); there is no
 continue-session footer and reply routing is unchanged.
 
-- **QA gate.** A task waiting in Crew's `review` status is not `done`, so it cannot wake the
-  lead. QA review tasks (`reviewOf`) are skipped explicitly. Only the accepted original
-  (`Review: accepted`, `Workers` includes QA) or an escalated failure after the review
-  rounds (`Review: escalated · reject`, QA findings) wakes the lead; the prompt carries the
-  `Review:` line and the QA findings for an escalation, so the lead can report the rejection
+- **QA gate.** The lead wake is strict: only a `done` task whose
+  `review.status === 'accepted'`, or a `failed` task whose
+  `review.status === 'escalated'`, is lead-facing. A QA review task (`reviewOf`), a done
+  task with no review state (legacy), `--no-review` (`disabled`), a skipped review, and a
+  raw executor failure (`review.pending`) are all excluded. The accepted prompt carries
+  `Review: accepted` and `Workers` includes QA; the escalated prompt carries
+  `Review: escalated · reject` and the QA findings, so the lead can report the rejection
   without reading the QA task.
 
 - **Polling.** Every 45 seconds the service asks Chamber Control for
