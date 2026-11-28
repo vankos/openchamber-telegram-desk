@@ -196,8 +196,9 @@ copies the session id instead, so a dead address is never offered. Like the ques
 **Open OpenChamber**, a loopback origin opens only on the machine running OpenChamber; from
 another device use the **Copy id** button on the worker card.
 
-Every Telegram button carries `td1:m:<opaque-ref>` (well under 64 bytes). The ref maps in
-service state to the screen and, for an action, its parameter object. Refs have a 30-minute
+Menu navigation and action buttons carry `td1:m:<opaque-ref>` (well under 64 bytes). The ref
+maps in service state to the screen and, for an action, its parameter object. URL buttons carry
+their link and copy buttons carry `copy_text`; neither needs a ref. Refs have a 30-minute
 TTL. An action ref is marked `started` and flushed **before** the network call, then `done`;
 a second press says “Already handled” and cannot fire the action again. Destructive actions
 open a separate confirmation screen, and only its confirm button carries the action. Text
