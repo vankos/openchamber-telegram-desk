@@ -198,6 +198,7 @@ const createDeskService = ({
     menu,
     transcribeVoice: typeof voice?.transcribe === 'function' ? (args) => voice.transcribe(args) : null,
     sendPhotos: typeof photos?.sendPhoto === 'function' ? (args) => photos.sendPhoto(args) : null,
+    cc,
     logger: log,
     getSettings: () => settings,
     clock,
@@ -247,8 +248,8 @@ const createDeskService = ({
       };
       await telegram.setMyCommands([
         { command: 'start', description: 'Pair this chat with a code' },
-        { command: 'status', description: 'Sessions waiting, busy or idle' },
-        { command: 'sessions', description: 'Recent sessions and IDs' },
+        { command: 'status', description: 'Work in progress: crew and busy sessions' },
+        { command: 'sessions', description: 'Work view with session IDs' },
         { command: 'digest', description: 'Summary since the last digest' },
         { command: 'cc', description: 'Chamber Control menu: inbox, queue, crew, pulse' },
         { command: 'help', description: 'Commands and reply routing' },

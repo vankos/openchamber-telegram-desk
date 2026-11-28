@@ -97,6 +97,29 @@ test('a read call goes through the app proxy with a string body and no token', a
   assert.equal(calls[0].options.headers.Authorization, undefined);
 });
 
+test('crew tasks ask for running and queued tasks with a limit', async () => {
+  let payload = null;
+  const fetchImpl = async (url, options) => {
+    payload = JSON.parse(options.body);
+    return response(200, {
+      status: 200,
+      body: JSON.stringify({ ok: true, tasks: [{ id: 'ctask_1', status: 'running' }] }),
+    });
+  };
+  const client = createChamberControlClient({
+    appBase: 'http://127.0.0.1:57123',
+    fetchImpl,
+    env: {},
+  });
+  const result = await client.crewTasks({ status: 'running,queued', limit: 100 });
+  assert.equal(result.tasks.length, 1);
+  assert.deepEqual(payload, {
+    method: 'GET',
+    path: '/api/crew/tasks',
+    query: { status: 'running,queued', limit: '100' },
+  });
+});
+
 test('a POST body is JSON text inside the proxy envelope', async () => {
   let seen = null;
   const fetchImpl = async (url, options) => {

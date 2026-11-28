@@ -122,6 +122,10 @@ const createHarness = async (dataDir) => {
     },
     async listActiveSessionIds() { return new Set(); },
   };
+  const cc = {
+    async workers() { return { workers: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } }; },
+    async crewTasks() { return { tasks: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } }; },
+  };
   const service = createDeskService({
     env: {
       OPENCHAMBER_SERVICE_PORT: '0',
@@ -134,6 +138,7 @@ const createHarness = async (dataDir) => {
     hostOverride: host,
     opencodeOverride: opencode,
     telegramOverride: telegram,
+    ccOverride: cc,
   });
   const { port } = await service.start();
   await service.refreshSettings({ force: true });
@@ -512,14 +517,14 @@ test('smoke: a single lead gates delivery and commands, survives restart and lea
       chatId: 100, userId: 100, text: '/status', isPrivate: true, chatType: 'private',
     });
     assert.match(status.text, /Seed project/);
-    assert.doesNotMatch(status.text, /Fix parser/);
+    assert.match(status.text, /Fix parser/);
     assert.doesNotMatch(status.text, /ses_other/);
     const sessions = await h.service.commands.handleMessage({
       chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
     });
     assert.match(sessions.text, /ses_seed/);
-    assert.doesNotMatch(sessions.text, /Fix parser/);
-    assert.deepEqual(h.service.store.lastSessionList(100), ['ses_seed']);
+    assert.match(sessions.text, /Fix parser/);
+    assert.deepEqual(h.service.store.lastSessionList(100), ['ses_seed', 'ses_1']);
 
     const blocked = await h.service.commands.handleMessage({
       chatId: 100, userId: 100, text: '/new do something else', isPrivate: true, chatType: 'private',
@@ -678,7 +683,8 @@ test('smoke: session-deleted leaves /sessions, closes cards and keeps replies cl
       chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
     });
     assert.doesNotMatch(commandSessions.text, /ses_1/);
-    assert.match(commandSessions.text, /ses_seed/);
+    assert.match(commandSessions.text, /No busy or waiting sessions/);
+    assert.match(commandSessions.text, /Lead: <i>none/);
 
     // A stale button press closes quietly and never reaches the host.
     const answersBefore = h.hostCalls.filter((call) => String(call[0]).startsWith('answer')).length;

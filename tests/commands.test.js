@@ -15,7 +15,7 @@ const { createFormState } = require('../service/lib/forms');
 const { silentLogger } = require('../service/lib/log');
 const { VoiceError } = require('../service/lib/voice');
 
-const makeHarness = async ({ transcribeVoice = null, sendPhotos = null } = {}) => {
+const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = null } = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-commands-'));
   let now = 2_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -58,7 +58,7 @@ const makeHarness = async ({ transcribeVoice = null, sendPhotos = null } = {}) =
   });
   const answerEngine = createAnswerEngine({ store, host, telegram, logger: silentLogger, clock: () => now });
   const commands = createCommands({
-    store, host, opencode, sessionEvents, answerEngine, transcribeVoice, sendPhotos, logger: silentLogger, getSettings: () => settings, clock: () => now,
+    store, host, opencode, sessionEvents, answerEngine, transcribeVoice, sendPhotos, cc, logger: silentLogger, getSettings: () => settings, clock: () => now,
   });
   return { dir, store, settings, sent, hostCalls, host, opencode, outbox, sessionEvents, answerEngine, commands, advance: (ms) => { now += ms; } };
 };
@@ -98,15 +98,16 @@ test('/status reports waiting, busy and idle sessions', async () => {
   assert.match(result.text, /Fix parser/);
 });
 
-test('/sessions stores the list index', async () => {
+test('/sessions lists work in progress and stores the list index', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
   const sessions = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
   });
-  assert.match(sessions.text, /Fix parser/);
-  assert.deepEqual(h.store.lastSessionList(100), ['ses_1', 'ses_2']);
+  assert.match(sessions.text, /Build release/);
+  assert.doesNotMatch(sessions.text, /Fix parser/);
+  assert.deepEqual(h.store.lastSessionList(100), ['ses_2']);
 });
 
 test('a deleted session leaves /sessions', async () => {
@@ -132,8 +133,8 @@ test('a deleted session leaves /sessions', async () => {
     chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
   });
   assert.doesNotMatch(sessions.text, /ses_gone/);
-  assert.match(sessions.text, /ses_1/);
-  assert.match(sessions.text, /ses_2/);
+  assert.match(sessions.text, /Build release/);
+  assert.doesNotMatch(sessions.text, /Fix parser/);
 });
 
 test('/new starts a session with the task and routes the confirmation', async () => {
@@ -443,7 +444,7 @@ test('a failed photo delivery is a clear reply, not a crash', async () => {
   assert.match(result.text, /HTTP 400/);
 });
 
-test('a lead scopes /status and /sessions', async () => {
+test('a lead is one header line while other busy sessions still show', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
@@ -454,17 +455,106 @@ test('a lead scopes /status and /sessions', async () => {
   const status = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: '/status', isPrivate: true, chatType: 'private',
   });
-  assert.match(status.text, /Build release/);
-  assert.match(status.text, /1 waiting/);
-  assert.doesNotMatch(status.text, /Fix parser/);
-  assert.doesNotMatch(status.text, /ses_1/);
+  assert.match(status.text, /sessions: 0 busy · 2 waiting/);
+  assert.match(status.text, /Lead: 🔵 <b>Build release<\/b>/);
+  assert.match(status.text, /Fix parser/);
+  assert.equal((status.text.match(/Build release/g) ?? []).length, 1);
 
   const sessions = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
   });
-  assert.match(sessions.text, /ses_2/);
-  assert.doesNotMatch(sessions.text, /ses_1/);
-  assert.deepEqual(h.store.lastSessionList(100), ['ses_2']);
+  assert.match(sessions.text, /1\. 🔵 <b>Fix parser<\/b>/);
+  assert.match(sessions.text, /Lead: 🔵 <b>Build release<\/b>/);
+  assert.equal((sessions.text.match(/Build release/g) ?? []).length, 1);
+  assert.deepEqual(h.store.lastSessionList(100), ['ses_2', 'ses_1']);
+});
+
+test('/sessions shows Crew work, active and queued tasks, and busy sessions', async () => {
+  const cc = {
+    async workers() {
+      return {
+        workers: [
+          { id: 'w1', name: 'Forge', profession: 'OpenChamber extension developer', status: 'busy' },
+          { id: 'w2', name: 'Voice', profession: 'Voice/STT engineer', status: 'idle', lastTask: { title: 'STT test', status: 'done', at: 800 } },
+          { id: 'w3', name: 'Секретарь', profession: 'Личный секретарь', status: 'idle', lastTask: { title: 'Buy list', status: 'done', at: 700 } },
+        ],
+        summary: { workers: 3, busy: 1, idle: 2, paused: 0 },
+      };
+    },
+    async crewTasks() {
+      return {
+        tasks: [
+          { id: 't1', workerId: 'w1', title: 'Telegram: work view in /sessions', status: 'running', startedAt: 900 },
+          { id: 't2', workerId: 'w1', title: 'CC Now: stale questions', status: 'queued', queuedAt: 950 },
+        ],
+      };
+    },
+  };
+  const h = await makeHarness({ cc });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+  h.opencode.listActiveSessionIds = async () => new Set(['ses_1', 'ses_2']);
+
+  const result = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
+  });
+  assert.match(result.text, /Crew<\/b> · 3 workers · 1 busy · 2 idle/);
+  assert.match(result.text, /🟡 <b>Forge<\/b> · OpenChamber extension developer — busy/);
+  assert.match(result.text, /▶ <b>Telegram: work view in \/sessions<\/b>/);
+  assert.match(result.text, /⏳ <b>CC Now: stale questions<\/b> · queued/);
+  assert.match(result.text, /Voice/);
+  assert.match(result.text, /Секретарь/);
+  assert.match(result.text, /Fix parser/);
+  assert.match(result.text, /Lead: 🟡 <b>Build release<\/b>/);
+  assert.equal((result.text.match(/Build release/g) ?? []).length, 1);
+});
+
+test('/sessions falls back to busy sessions when Chamber Control is absent', async () => {
+  const h = await makeHarness();
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.opencode.listActiveSessionIds = async () => new Set(['ses_1']);
+
+  const result = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
+  });
+  assert.match(result.text, /Crew unavailable/);
+  assert.match(result.text, /Chamber Control is not answering/);
+  assert.match(result.text, /Fix parser/);
+
+  const broken = await makeHarness({ cc: { async workers() { throw new Error('down'); } } });
+  broken.store.setPrimaryChat(100);
+  broken.store.addPairedId(100);
+  broken.opencode.listActiveSessionIds = async () => new Set(['ses_1']);
+  const failed = await broken.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
+  });
+  assert.match(failed.text, /Crew unavailable/);
+  assert.match(failed.text, /Fix parser/);
+});
+
+test('a failing Crew tasks call still shows workers and their last task', async () => {
+  const h = await makeHarness({
+    cc: {
+      async workers() {
+        return {
+          workers: [{ id: 'w1', name: 'Forge', profession: 'Extension developer', status: 'idle', lastTask: { title: 'Photo messages', status: 'done', at: 900 } }],
+          summary: { workers: 1, busy: 0, idle: 1 },
+        };
+      },
+      async crewTasks() { throw new Error('tasks endpoint down'); },
+    },
+  });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+
+  const result = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/status', isPrivate: true, chatType: 'private',
+  });
+  assert.match(result.text, /Forge/);
+  assert.match(result.text, /last: Photo messages/);
+  assert.doesNotMatch(result.text, /Crew unavailable/);
 });
 
 test('a lead blocks /new and points the task at the lead', async () => {
@@ -563,8 +653,8 @@ test('a deleted non-lead session stays gone after the lead is cleared', async ()
     chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
   });
   assert.doesNotMatch(sessions.text, /ses_gone/);
-  assert.match(sessions.text, /ses_1/);
   assert.match(sessions.text, /ses_2/);
+  assert.doesNotMatch(sessions.text, /ses_1/);
   const status = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: '/status', isPrivate: true, chatType: 'private',
   });

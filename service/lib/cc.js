@@ -367,6 +367,11 @@ const createChamberControlClient = ({
     lead: () => get('/api/lead'),
     setLead: (sessionId) => post('/api/lead', { sessionId }),
     workers: () => get('/api/crew/workers'),
+    crewTasks: ({ status = null, workerId = null, limit = 100 } = {}) => get('/api/crew/tasks', {
+      ...(status ? { status } : {}),
+      ...(workerId ? { workerId } : {}),
+      limit,
+    }),
     worker: (id) => get(`/api/crew/workers/${idPart(id)}`),
     pauseWorker: (id, reason = '') => post(`/api/crew/workers/${idPart(id)}/pause`, { reason }),
     resumeWorker: (id) => post(`/api/crew/workers/${idPart(id)}/resume`),

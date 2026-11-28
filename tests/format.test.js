@@ -115,7 +115,7 @@ test('formatTurnFailed includes the error type', () => {
   assert.match(card.text, /rate limited/);
 });
 
-test('formatStatus groups sessions and escapes titles', () => {
+test('formatStatus shows work counts and escapes busy session titles', () => {
   const card = formatStatus({
     sessions: [
       { id: 'ses_a', title: '<b>A</b>', status: 'waiting', pendingCount: 2, directory: '/repo/a' },
@@ -124,18 +124,61 @@ test('formatStatus groups sessions and escapes titles', () => {
     ],
     now: 1000,
   });
-  assert.match(card.text, /1 busy · 1 waiting · 1 idle/);
+  assert.match(card.text, /1 busy · 1 waiting/);
   assert.match(card.text, /&lt;b&gt;A&lt;\/b&gt;/);
-  assert.ok(card.text.indexOf('A') < card.text.indexOf('B'));
+  assert.ok(card.text.indexOf('&lt;b&gt;A') < card.text.indexOf('<b>B</b>'));
+  assert.doesNotMatch(card.text, /<b>C<\/b>/);
 });
 
-test('formatSessions numbers sessions and stores readable IDs', () => {
+test('formatSessions numbers busy sessions and keeps readable IDs', () => {
   const card = formatSessions({
-    sessions: [{ id: 'ses_1234567890', title: 'Title', status: 'idle', directory: '/repo/x', updatedAt: 0 }],
+    sessions: [{ id: 'ses_1234567890', title: 'Title', status: 'busy', directory: '/repo/x', updatedAt: 0 }],
     now: 1000,
   });
   assert.match(card.text, /1\./);
   assert.match(card.text, /ses_1234567890/);
+});
+
+test('formatSessions shows crew work, queued tasks and one lead line', () => {
+  const card = formatSessions({
+    lead: { id: 'ses_lead', title: 'Lead project', status: 'busy' },
+    sessions: [
+      { id: 'ses_lead', title: 'Lead project', status: 'busy', updatedAt: 900 },
+      { id: 'ses_other', title: 'Other project', status: 'busy', updatedAt: 800 },
+      { id: 'ses_idle', title: 'Idle project', status: 'idle', updatedAt: 700 },
+    ],
+    crew: {
+      workers: [
+        { id: 'w1', name: 'Forge', profession: 'Extension developer', status: 'busy' },
+        { id: 'w2', name: 'Voice', profession: 'STT engineer', status: 'idle', lastTask: { title: 'STT test', at: 500 } },
+      ],
+      tasks: [
+        { id: 't1', workerId: 'w1', title: 'Telegram: work view', status: 'running', startedAt: 900 },
+        { id: 't2', workerId: 'w1', title: 'CC Now: stale questions', status: 'queued', queuedAt: 950 },
+      ],
+    },
+    now: 1000,
+  });
+  assert.match(card.text, /Crew<\/b> · 2 workers · 1 busy · 1 idle/);
+  assert.match(card.text, /Forge/);
+  assert.match(card.text, /▶ <b>Telegram: work view<\/b>/);
+  assert.match(card.text, /⏳ <b>CC Now: stale questions<\/b> · queued/);
+  assert.match(card.text, /last: STT test/);
+  assert.match(card.text, /Other project/);
+  assert.doesNotMatch(card.text, /Idle project/);
+  assert.equal((card.text.match(/Lead project/g) ?? []).length, 1);
+});
+
+test('formatStatus explains when Chamber Control is absent', () => {
+  const card = formatStatus({
+    sessions: [{ id: 'ses_busy', title: 'Busy project', status: 'waiting', updatedAt: 900 }],
+    crew: null,
+    now: 1000,
+  });
+  assert.match(card.text, /Crew unavailable/);
+  assert.match(card.text, /Chamber Control is not answering/);
+  assert.match(card.text, /Busy project/);
+  assert.match(card.text, /Lead: <i>none/);
 });
 
 test('formatNewSession shows the id and project and escapes them', () => {
@@ -173,11 +216,22 @@ test('formatStartHelp explains the vestigial API token field', () => {
 });
 
 test('all formatters stay under Telegram\'s message limit', () => {
+  const sessions = Array.from({ length: 40 }, (_, i) => ({
+    id: `ses_${i}`, title: 'T'.repeat(200), status: 'busy', pendingCount: 2, directory: '/repo/x', updatedAt: 0,
+  }));
+  const crew = {
+    workers: Array.from({ length: 40 }, (_, i) => ({
+      id: `w_${i}`, name: `Worker ${i}`, profession: 'P'.repeat(120), status: 'busy', lastTask: { title: 'L'.repeat(200), at: 1 },
+    })),
+    tasks: Array.from({ length: 40 }, (_, i) => ({
+      id: `t_${i}`, workerId: `w_${i}`, title: 'Q'.repeat(200), status: i % 2 ? 'running' : 'queued', startedAt: 1, queuedAt: 1,
+    })),
+  };
   const cards = [
     formatHelp(),
     formatTestMessage({ now: 0 }),
-    formatStatus({ sessions: Array.from({ length: 40 }, (_, i) => ({ id: `ses_${i}`, title: 'T'.repeat(200), status: 'idle', pendingCount: 0 })) }),
-    formatSessions({ sessions: Array.from({ length: 40 }, (_, i) => ({ id: `ses_${i}`, title: 'T'.repeat(200), status: 'idle', updatedAt: 0 })) }),
+    formatStatus({ sessions, crew, now: 1000 }),
+    formatSessions({ sessions, crew, now: 1000 }),
   ];
   for (const card of cards) {
     assert.ok(card.text.length <= 4096, `message too long: ${card.text.length}`);

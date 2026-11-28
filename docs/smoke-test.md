@@ -45,7 +45,8 @@ Expected: the bot username printed, one message delivered, no token in the outpu
    from `/sessions`, and the card says no lead is set.
 2. Select the session you want to drive and press **Use as Telegram lead**. Expected: the
    card and `/status.lead` show that title and id.
-3. Send `/status` and `/sessions`; expected: only the lead is listed.
+3. Send `/status` and `/sessions`; expected: one lead header line, then Crew workers with
+   their current/queued tasks and other busy/waiting sessions with IDs — not only the lead.
 4. Finish a turn in another top-level session; expected: no Telegram notice, and the
    panel's ignored count grows.
 5. Send `/new test task`; expected: a refusal that names the lead and points to a plain
@@ -139,8 +140,16 @@ If the agent opens an answerable page:
 - `/new` without a task — expected: the usage line; no session starts.
 - `/new` when no session or project is known — expected: the reply asks to open a project in
   OpenChamber first; no session starts.
-- `/status` — expected: counts plus waiting/busy/idle lines with session IDs.
-- `/sessions` — expected: numbered sessions with IDs.
+- `/status` — expected: a work view with one lead header line, Crew workers (current task,
+  queued tasks, last update) and other busy/waiting sessions with IDs.
+- `/sessions` — expected: the same work view, with numbered session IDs and up to three
+  queued tasks per worker; the lead appears once.
+- With Chamber Control stopped or not answering, `/status` and `/sessions` — expected:
+  “Crew unavailable — Chamber Control is not answering …” and the busy/waiting session
+  list still appears; no crash.
+- Start a Crew task and send `/status` while it runs — expected: that worker is listed as
+  busy with the task title, and a second dispatched task appears as queued. When it
+  finishes, the worker returns to idle with its last task.
 - With a lead set, send a plain message that is not a command and not a reply — expected:
   “Sent to …” and the lead receives it. With no lead, the same message gets the “Send a plain
   message …” hint and nothing is sent.
@@ -243,8 +252,9 @@ continue to work. No menu action may create or delete sessions.
 - **No token:** panel shows “needs token” and Settings → Integrations gets a configuration
   note. The service is still healthy (`/health` 200) but does not poll.
 - **Bad token:** panel shows “connecting” and the service error; no crash loop.
-- **OpenCode grant missing:** `/status` still lists sessions observed in events; the panel
-  fact says “event registry only”. Re-approve `opencode` reads for the full list.
+- **OpenCode grant missing:** `/status` and `/sessions` still list sessions observed in
+  events; the panel fact says “event registry only”. Re-approve `opencode` reads for the
+  full list.
 - **Service not approved:** panel says the local service is not approved; approve it in
   Settings → Extensions.
 - **Two pollers:** a second instance with the same token logs a 409 and backs off. Stop one.
@@ -253,7 +263,8 @@ continue to work. No menu action may create or delete sessions.
 
 - A form question appears in Telegram and one button press answers the exact session.
 - A permission card offers only Allow once / Deny, and the answer reaches OpenChamber.
-- `/status`, `/sessions` and `/digest` work from an allowed private chat.
+- `/status`, `/sessions` and `/digest` work from an allowed private chat; the first two
+  show Crew and busy/waiting work with the lead as one header line.
 - `/cc` opens one message, every section is reachable, Back/Refresh/Close edit that message,
   and the menu works with a lead without sending session-event cards.
 - A CC menu action reaches the installed Chamber Control service; destructive actions stop

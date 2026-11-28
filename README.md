@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.5.0. The design and the SDK constraints are in
+Status: v1.6.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 201 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 207 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -51,6 +51,12 @@ requested.
   through OpenChamber's app prompt API, with the caption or a short default. Album items are
   sent individually with an album note; a missing lead gets a clear reply. The image is never
   flattened into a text path.
+- **Work view.** `/status` and `/sessions` show what is in progress, not only the lead:
+  every Crew worker with its current task, queued tasks and last update, plus other
+  busy/waiting OpenCode sessions with IDs. The bound lead is one small header line.
+  Chamber Control is optional; without it the commands fall back to the busy/waiting
+  session list with a clear note. This is a user-initiated operator view and never
+  creates session-event cards.
 - **Lead Desk.** `/cc` → **Lead** mirrors the selected lead's header-menu digest: title,
   Suggestions, New since your last message and Now, plus Needs you when the lead wrote one.
   Switch between the lead sessions OpenChamber knows, refresh, or open the lead's chat. The
@@ -124,8 +130,8 @@ secret and do not sync or commit it.
 | Command | What it does |
 |---|---|
 | `/start [code]` | Pair a private chat, or explain how to pair |
-| `/status` | Sessions grouped as waiting / busy / idle, with pending-answer counts; only the lead when one is set |
-| `/sessions` | Recent sessions with indexes, IDs, projects and relative update time; only the lead when one is set |
+| `/status` | Work view: one lead header line, Crew workers with current and queued tasks, then other busy/waiting sessions |
+| `/sessions` | The same work view with numbered session IDs and up to three queued tasks per worker; the lead stays one header line |
 | `/new <task>` | Start a new session with `sessions.start` and send the task; blocked when a lead is set |
 | Plain text (no command, not a reply) | Send it to the Telegram lead with `sessions.send`; without a lead, a short hint to send a plain message or reply to a bot card |
 | Voice note | Transcribe it with OpenChamber local dictation and send the transcript to the Telegram lead; clear fallbacks when local dictation or ffmpeg is unavailable |
@@ -160,9 +166,10 @@ the 3-second poll retries. **Set** and **Clear lead** behave as before. While a 
 - only its `question-asked`, `permission-asked`, `turn-finished` and `turn-failed` events
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,
   forms, permissions or queued messages;
-- `/status`, `/sessions` and `/digest` target the lead; `/new` explains that the task should
-  be sent as a plain message to the lead; plain text that is not a command or a reply,
-  transcribed voice notes and photos go to the lead too;
+- `/status` and `/sessions` are work views: the lead is a small header line, and other
+  busy/waiting sessions and Crew work still show; `/digest` targets the lead. `/new`
+  explains that the task should be sent as a plain message to the lead; plain text that
+  is not a command or a reply, transcribed voice notes and photos go to the lead too;
 - `/cc` and its buttons still work because they are user-initiated; they never create
   session-event cards and never bypass lead-only event delivery;
 - a reply to any bot message goes to the lead; cards from other sessions close as stale and
@@ -227,6 +234,28 @@ An album's items arrive as separate updates; each is sent with the album note (t
 caption is kept), so a group is never flattened into one text message. Image documents keep
 their filename; a non-image document is ignored. The temp file is local and pruned; the app
 prompt API is loopback.
+
+## Work view
+
+`/status` and `/sessions` answer “what is in work?” rather than only the lead state:
+
+1. **Lead header.** One line: status, title and id of the bound Telegram lead, or a note
+   that no lead is bound.
+2. **Crew.** `GET /api/crew/workers` and `GET /api/crew/tasks?status=running,queued` from
+   Chamber Control: every worker with its status, current task, queued task titles and
+   relative times. Idle workers show their last task; paused workers are marked.
+3. **Busy / waiting sessions.** Other top-level OpenCode sessions in `busy` or `waiting`
+   state, with pending-answer counts, project and relative update time. The lead is not
+   repeated here. Idle sessions are not listed.
+4. `/sessions` numbers the session list and shows up to three queued tasks per worker;
+   `/status` is the compact version. `/sessions` still stores the shown ids for the
+   session-deleted cleanup.
+
+Chamber Control is optional. If it is missing, disabled or not answering, the commands
+show `Crew unavailable — Chamber Control is not answering. Showing OpenChamber sessions
+only.` and still list the busy/waiting sessions. The work view is user-initiated; it never
+creates session-event cards, and event delivery remains lead-only. `/digest` stays
+lead-scoped.
 
 ## Chamber Control menu
 
@@ -411,7 +440,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (173 tests)
+npm test          # node:test unit + smoke tests (207 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

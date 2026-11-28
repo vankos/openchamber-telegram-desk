@@ -138,6 +138,7 @@ const statusIcon = (status) => ({
   busy: '🟡',
   waiting: '🔵',
   idle: '🟢',
+  paused: '⏸',
   failed: '❌',
   unknown: '⚪',
 }[status] ?? '⚪');
@@ -146,6 +147,7 @@ const statusWord = (status) => ({
   busy: 'busy',
   waiting: 'waiting',
   idle: 'idle',
+  paused: 'paused',
   failed: 'failed',
 }[status] ?? 'unknown');
 
@@ -240,52 +242,160 @@ const formatPageQuestion = ({ sessionTitle: title, pageTitle }) => {
   return { text: html, plain: htmlToPlain(html) };
 };
 
-const formatStatus = ({ sessions = [], now = Date.now() }) => {
-  if (!sessions.length) {
-    return {
-      text: '📊 <b>Sessions</b>\nNo sessions known yet. Open one in OpenChamber or use /new &lt;task&gt;.',
-      plain: 'Sessions\nNo sessions known yet. Open one in OpenChamber or use /new <task>.',
-    };
+const WORK_SESSION_ORDER = { waiting: 0, busy: 1 };
+
+const workSessionOrder = (a, b) => (WORK_SESSION_ORDER[a.status] ?? 9) - (WORK_SESSION_ORDER[b.status] ?? 9)
+  || (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+
+const workTaskAt = (task) => {
+  const history = Array.isArray(task?.statusHistory) ? task.statusHistory : [];
+  const last = history[history.length - 1];
+  const at = Number(last?.at ?? task?.turnStartedAt ?? task?.startedAt ?? task?.queuedAt ?? task?.createdAt);
+  return Number.isFinite(at) && at > 0 ? at : 0;
+};
+
+const workTaskTitle = (task) => clip(task?.title || task?.goal || task?.id || 'Task', 100);
+
+const crewLines = ({ crew = null, now = Date.now(), workerLimit = 8, queuedLimit = 1 } = {}) => {
+  if (!crew) {
+    return ['👥 <i>Crew unavailable — Chamber Control is not answering. Showing OpenChamber sessions only.</i>'];
   }
-  const counts = { busy: 0, waiting: 0, idle: 0, failed: 0, unknown: 0 };
-  for (const session of sessions) counts[session.status] = (counts[session.status] ?? 0) + 1;
-  const order = { waiting: 0, busy: 1, failed: 2, idle: 3, unknown: 4 };
-  const ordered = [...sessions].sort((a, b) => (order[a.status] ?? 9) - (order[b.status] ?? 9));
+  const workers = Array.isArray(crew.workers) ? crew.workers : [];
+  if (!workers.length) return ['👥 <b>Crew</b> · no workers yet'];
+
+  const tasks = Array.isArray(crew.tasks) ? crew.tasks : [];
+  const byWorker = new Map();
+  for (const task of tasks) {
+    if (!task?.workerId || (task.status !== 'running' && task.status !== 'queued')) continue;
+    const list = byWorker.get(task.workerId) ?? [];
+    list.push(task);
+    byWorker.set(task.workerId, list);
+  }
+
+  const busy = workers.filter((worker) => worker.status === 'busy').length;
+  const paused = workers.filter((worker) => worker.status === 'paused').length;
+  const idle = workers.filter((worker) => worker.status === 'idle').length;
   const lines = [
-    `📊 <b>Sessions</b> · ${counts.busy} busy · ${counts.waiting} waiting · ${counts.idle} idle`
-      + (counts.failed ? ` · ${counts.failed} failed` : ''),
-    '',
+    `👥 <b>Crew</b> · ${workers.length} worker${workers.length === 1 ? '' : 's'} · ${busy} busy · ${idle} idle`
+      + (paused ? ` · ${paused} paused` : ''),
   ];
-  for (const session of ordered.slice(0, 18)) {
-    const pending = session.pendingCount > 0 ? ` · ${session.pendingCount} open` : '';
-    const project = directoryName(session.directory);
-    lines.push(`${statusIcon(session.status)} ${escapeHtml(sessionTitle(session.title, session.id))} — ${code(session.id)}${pending}${project ? ` · ${escapeHtml(project)}` : ''}`);
+  const order = { busy: 0, paused: 1, idle: 2 };
+  const ordered = [...workers].sort((a, b) => (order[a.status] ?? 3) - (order[b.status] ?? 3)
+    || String(a.name ?? a.id ?? '').localeCompare(String(b.name ?? b.id ?? '')));
+
+  for (const worker of ordered.slice(0, workerLimit)) {
+    const name = escapeHtml(clip(worker.name || worker.id || 'Worker', 60));
+    const profession = worker.profession ? ` · ${escapeHtml(clip(worker.profession, 80))}` : '';
+    lines.push(`${statusIcon(worker.status)} <b>${name}</b>${profession} — ${escapeHtml(worker.status || 'idle')}`);
+
+    const own = (byWorker.get(worker.id) ?? []).sort((a, b) => (
+      (a.status === 'running' ? 0 : 1) - (b.status === 'running' ? 0 : 1)
+      || workTaskAt(a) - workTaskAt(b)
+    ));
+    const running = own.filter((task) => task.status === 'running');
+    const queued = own.filter((task) => task.status === 'queued');
+
+    for (const task of running.slice(0, 1)) {
+      const at = workTaskAt(task);
+      lines.push(`   ▶ <b>${escapeHtml(workTaskTitle(task))}</b>${at ? ` · ${formatRelative(at, now)}` : ''}`);
+    }
+    if (queued.length) {
+      queued.slice(0, queuedLimit).forEach((task, index) => {
+        const at = workTaskAt(task);
+        const more = index === 0 && queued.length > queuedLimit ? ` · +${queued.length - queuedLimit} more` : '';
+        lines.push(`   ⏳ <b>${escapeHtml(workTaskTitle(task))}</b>${at ? ` · queued ${formatRelative(at, now)}` : ''}${more}`);
+      });
+    }
+    if (!running.length && !queued.length) {
+      const last = worker.lastTask;
+      if (last?.title) {
+        const at = Number(last.at) > 0 ? Number(last.at) : 0;
+        const current = worker.status === 'busy' && last.status === 'running';
+        lines.push(current
+          ? `   ▶ <b>${escapeHtml(clip(last.title, 100))}</b>${at ? ` · ${formatRelative(at, now)}` : ''}`
+          : `   last: ${escapeHtml(clip(last.title, 100))}${at ? ` · ${formatRelative(at, now)}` : ''}`);
+      } else if (worker.onboarding) {
+        lines.push('   onboarding');
+      } else {
+        lines.push('   no task yet');
+      }
+    }
   }
-  if (ordered.length > 18) lines.push(`<i>+${ordered.length - 18} more. Use /sessions for the list.</i>`);
-  lines.push('', '<i>Send a plain message to the Telegram lead, or reply to a bot message.</i>');
+  if (ordered.length > workerLimit) lines.push(`   +${ordered.length - workerLimit} more workers`);
+  return lines;
+};
+
+const formatWorkView = ({
+  title,
+  lead = null,
+  sessions = [],
+  crew = null,
+  now = Date.now(),
+  numbered = false,
+  sessionLimit = 15,
+  workerLimit = 8,
+  queuedLimit = 1,
+}) => {
+  const counts = { busy: 0, waiting: 0 };
+  for (const session of sessions) {
+    if (session.status === 'busy') counts.busy += 1;
+    else if (session.status === 'waiting') counts.waiting += 1;
+  }
+  const lines = [
+    `${title} · sessions: ${counts.busy} busy · ${counts.waiting} waiting`,
+    lead
+      ? `Lead: ${statusIcon(lead.status)} <b>${escapeHtml(sessionTitle(lead.title, lead.id))}</b> — ${code(lead.id)}`
+      : 'Lead: <i>none — choose one in the Telegram Desk panel.</i>',
+    ...crewLines({ crew, now, workerLimit, queuedLimit }),
+  ];
+
+  const others = sessions
+    .filter((session) => (session.status === 'busy' || session.status === 'waiting') && session.id !== lead?.id)
+    .sort(workSessionOrder);
+  lines.push('', `<b>Busy / waiting sessions</b>${others.length ? ` · ${others.length}` : ''}`);
+  if (!others.length) {
+    lines.push('No busy or waiting sessions.');
+  } else {
+    others.slice(0, sessionLimit).forEach((session, index) => {
+      const pending = session.pendingCount > 0 ? ` · ${session.pendingCount} open` : '';
+      const project = directoryName(session.directory);
+      const updated = session.updatedAt ? ` · ${formatRelative(session.updatedAt, now)}` : '';
+      const prefix = numbered ? `${index + 1}. ` : '';
+      lines.push(`${prefix}${statusIcon(session.status)} <b>${escapeHtml(sessionTitle(session.title, session.id))}</b>`
+        + ` — ${code(session.id)}${pending}${project ? ` · ${escapeHtml(project)}` : ''}${updated}`);
+    });
+    if (others.length > sessionLimit) lines.push(`<i>+${others.length - sessionLimit} more.</i>`);
+  }
+
+  lines.push('', lead
+    ? '<i>Send a plain message to the Telegram lead, or reply to a bot message.</i>'
+    : '<i>Choose a lead in the Telegram Desk panel to send messages from Telegram.</i>');
   const html = clipHtmlSafe(lines.join('\n'));
   return { text: html, plain: htmlToPlain(html) };
 };
 
-const formatSessions = ({ sessions = [], now = Date.now() }) => {
-  if (!sessions.length) {
-    return {
-      text: '🗂 <b>Sessions</b>\nNo sessions known yet. Open one in OpenChamber or use /new &lt;task&gt;.',
-      plain: 'Sessions\nNo sessions known yet. Open one in OpenChamber or use /new <task>.',
-    };
-  }
-  const lines = ['🗂 <b>Recent sessions</b>', ''];
-  sessions.slice(0, 20).forEach((session, index) => {
-    const project = directoryName(session.directory);
-    const updated = formatRelative(session.updatedAt, now);
-    lines.push(`${index + 1}. ${statusIcon(session.status)} ${escapeHtml(sessionTitle(session.title, session.id))}`);
-    lines.push(`   ${code(session.id)}${project ? ` · ${escapeHtml(project)}` : ''} · ${updated}`);
-  });
-  if (sessions.length > 20) lines.push(`<i>+${sessions.length - 20} more.</i>`);
-  lines.push('', '<i>Send a plain message to the Telegram lead, or reply to a bot message.</i>');
-  const html = clipHtmlSafe(lines.join('\n'));
-  return { text: html, plain: htmlToPlain(html) };
-};
+const formatStatus = ({ lead = null, sessions = [], crew = null, now = Date.now() } = {}) => formatWorkView({
+  title: '📊 <b>Work now</b>',
+  lead,
+  sessions,
+  crew,
+  now,
+  sessionLimit: 8,
+  workerLimit: 6,
+  queuedLimit: 1,
+});
+
+const formatSessions = ({ lead = null, sessions = [], crew = null, now = Date.now() } = {}) => formatWorkView({
+  title: '🗂 <b>Work now</b>',
+  lead,
+  sessions,
+  crew,
+  now,
+  numbered: true,
+  sessionLimit: 15,
+  workerLimit: 8,
+  queuedLimit: 3,
+});
 
 const formatDigest = ({
   sessions = [],
@@ -335,8 +445,8 @@ const formatDigest = ({
 const formatHelp = () => {
   const html = [
     '🤖 <b>Telegram Desk</b>',
-    '/status — waiting, busy and idle sessions',
-    '/sessions — recent sessions and IDs',
+    '/status — work in progress: crew tasks, busy sessions, lead',
+    '/sessions — work view with session IDs and queued crew tasks',
     '/new &lt;task&gt; — start a new session with a task',
     '/digest — summary since the last digest',
     '/cc — Chamber Control menu: inbox, queue, crew, pulse, lead',

@@ -77,6 +77,7 @@ const createCommands = ({
   menu = null,
   transcribeVoice = null,
   sendPhotos = null,
+  cc = null,
   logger,
   getSettings = () => ({}),
   clock = Date.now,
@@ -172,10 +173,10 @@ const createCommands = ({
 
   const leadSession = () => store.leadSession();
 
-  const leadEntry = async () => {
+  const leadEntry = async (knownSessions = null) => {
     const lead = leadSession();
     if (!lead.sessionId) return null;
-    const sessions = await listSessions({ withStatus: true, limit: 100 });
+    const sessions = knownSessions ?? await listSessions({ withStatus: true, limit: 100 });
     const found = sessions.find((session) => session.id === lead.sessionId);
     if (found) return found;
     const registry = store.state.sessionRegistry[lead.sessionId] ?? {};
@@ -188,6 +189,51 @@ const createCommands = ({
       updatedAt: registry.updatedAt ?? 0,
       status: pending > 0 ? 'waiting' : (registry.status ?? 'idle'),
       pendingCount: pending,
+    };
+  };
+
+  // Crew is optional: without it the work view still shows OpenChamber sessions.
+  // `/workers` carries each worker's active task and last report; `/crew/tasks`
+  // adds the titles of queued tasks. A failing tasks call keeps the workers.
+  const crewSnapshot = async () => {
+    if (!cc || typeof cc.workers !== 'function') return null;
+    let data;
+    try {
+      data = await cc.workers();
+    } catch (error) {
+      logger?.debug('Could not read Crew workers', { code: error?.code, status: error?.status });
+      return null;
+    }
+    const workers = Array.isArray(data?.workers) ? data.workers : [];
+    let tasks = [];
+    if (typeof cc.crewTasks === 'function') {
+      try {
+        const result = await cc.crewTasks({ status: 'running,queued', limit: 100 });
+        tasks = Array.isArray(result?.tasks) ? result.tasks : [];
+      } catch (error) {
+        logger?.debug('Could not read Crew tasks', { code: error?.code, status: error?.status });
+      }
+    }
+    return { workers, tasks, summary: data?.summary ?? null };
+  };
+
+  const workRank = { waiting: 0, busy: 1 };
+  const isWorkSession = (session) => session?.status === 'busy' || session?.status === 'waiting';
+  const sortWorkSessions = (a, b) => (workRank[a.status] ?? 9) - (workRank[b.status] ?? 9)
+    || (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
+  const otherWorkSessions = ({ lead, sessions }) => (sessions ?? [])
+    .filter((session) => isWorkSession(session) && session.id !== lead?.id)
+    .sort(sortWorkSessions);
+
+  const workSnapshot = async () => {
+    const [sessions, crew] = await Promise.all([
+      listSessions({ withStatus: true, limit: 100 }),
+      crewSnapshot(),
+    ]);
+    return {
+      lead: await leadEntry(sessions),
+      sessions,
+      crew,
     };
   };
 
@@ -349,17 +395,14 @@ const createCommands = ({
       case '/help':
         return reply(formatHelp());
       case '/status': {
-        const sessions = lead.sessionId
-          ? [await leadEntry()].filter(Boolean)
-          : await listSessions({ withStatus: true, limit: 25 });
-        return reply(formatStatus({ sessions, now: clock() }));
+        const snapshot = await workSnapshot();
+        return reply(formatStatus({ ...snapshot, now: clock() }));
       }
       case '/sessions': {
-        const sessions = lead.sessionId
-          ? [await leadEntry()].filter(Boolean)
-          : await listSessions({ withStatus: true, limit: 25 });
-        store.setLastSessionList(chatId, sessions.map((session) => session.id));
-        return reply(formatSessions({ sessions, now: clock() }));
+        const snapshot = await workSnapshot();
+        const listed = [snapshot.lead, ...otherWorkSessions(snapshot)].filter(Boolean);
+        store.setLastSessionList(chatId, listed.map((session) => session.id));
+        return reply(formatSessions({ ...snapshot, now: clock() }));
       }
       case '/new': {
         if (lead.sessionId) {

@@ -246,8 +246,9 @@ Every session event is checked before any handler runs:
 The callback flow uses the same rule: a callback ref whose `sessionId` is not the lead is
 closed as stale and acknowledged without calling the host. A reply to any bot
 message is sent to the lead, except a reply to another session's question card, which is
-closed as stale. `/status`, `/sessions` and `/digest` use the lead; `/new` is refused with the
-lead title and a plain-message hint.
+closed as stale. `/status` and `/sessions` are command-only work views (lead header, Crew
+work and other busy/waiting sessions); `/digest` uses the lead, and `/new` is refused with
+the lead title and a plain-message hint.
 
 ### 4.1 Question
 
@@ -436,6 +437,32 @@ Album items arrive as separate Telegram updates; each is processed and noted as 
 item rather than buffered, so a crash cannot lose the whole group. A non-image document is
 ignored. The temp file is local; download caps and the one-hour prune bound it.
 
+### 4.9 Work view
+
+```
+/status, /sessions (user-initiated)
+        │
+        ├─ listSessions(withStatus) ── OpenCode active ids ── pending forms ── registry
+        │
+        ├─ GET /api/crew/workers          (optional CC)
+        ├─ GET /api/crew/tasks?status=running,queued
+        │
+        ▼
+one message: lead header line
+             Crew: workers, current task, queued tasks, last update
+             Busy / waiting sessions: ids, pending counts, project, updated
+```
+
+`/status` and `/sessions` now build a work snapshot from `listSessions` and the optional
+Chamber Control client. The lead is rendered once as a header line and is excluded from the
+busy/waiting list; idle sessions are not listed. Crew data comes from the workers endpoint
+(the active task id, status and last report) plus the crew tasks endpoint (running and
+queued titles). A missing or failing Chamber Control client yields `Crew unavailable` and
+the commands still show busy/waiting sessions, so they never fail as a whole. `/sessions`
+also stores the shown session ids in `lastSessionLists` for the deletion cleanup. The work
+view is command-only: it does not register session events, alter the lead binding or push
+anything. `/digest` remains lead-scoped, and event cards stay lead-only.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -478,8 +505,8 @@ ignored. The temp file is local; download caps and the one-hour prune bound it.
 | Command | Behaviour |
 |---|---|
 | `/start [code]` | Pair, or explain how to pair |
-| `/status` | Waiting / busy / idle sessions with pending-answer markers; only the lead when bound |
-| `/sessions` | Recent sessions with IDs and indexes; only the lead when bound |
+| `/status` | Work view: one lead header line, Crew workers with current/queued tasks, other busy/waiting sessions; CC optional |
+| `/sessions` | The same work view with numbered session IDs and up to three queued tasks per worker; lead stays one header line |
 | `/new <task>` | Start a session with `sessions.start` and send the task; refused when a lead is bound |
 | `/digest` | Counts, pending requests, and events since the last digest |
 | `/cc` | Inline Chamber Control menu; user-initiated, allowed with a lead, no session event cards |
