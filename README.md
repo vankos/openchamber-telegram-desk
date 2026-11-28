@@ -2,8 +2,8 @@
 
 Two-way Telegram control for OpenCode sessions. Questions and permission requests arrive as
 Telegram cards with buttons; the answer goes back to the session that asked. A small command
-surface covers `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, and replying to
-any bot message sends the text to its session. Plain text goes to the bound lead, and a
+surface covers `/new`, `/status`, `/sessions`, `/digest`, and replying to any bot message
+sends the text to its session. Plain text goes to the bound lead, and a
 Telegram voice note is transcribed locally and sent to the lead the same way. Pick one
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
@@ -11,7 +11,7 @@ policy.
 
 Status: v1.4.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 192 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 191 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -55,7 +55,7 @@ requested.
   open question and permission cards close with a note, queued cards are dropped, and an
   old reply still resolves to that session so the host's “Session not found” answer is
   shown instead of sending the text elsewhere.
-- **Commands.** `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, `/cc`, `/help`.
+- **Commands.** `/new`, `/status`, `/sessions`, `/digest`, `/cc`, `/help`.
 - **Chamber Control menu.** `/cc` opens one inline message with **Now**, **Queue**, **Crew**,
   **Lead**, **Pulse**, **Ledger**, **Find**, **Away** and **Policy**. It edits that message for
   navigation, has Back / Refresh / Close, and calls the installed Chamber Control service
@@ -122,23 +122,13 @@ secret and do not sync or commit it.
 | `/status` | Sessions grouped as waiting / busy / idle, with pending-answer counts; only the lead when one is set |
 | `/sessions` | Recent sessions with indexes, IDs, projects and relative update time; only the lead when one is set |
 | `/new <task>` | Start a new session with `sessions.start` and send the task; blocked when a lead is set |
-| `/send <session> <text>` | Send a message with `sessions.send`; `/send <text>` sends to the lead |
-| Plain text (no command, not a reply) | Send it to the Telegram lead with `sessions.send`; without a lead, the same short no-target hint as before |
+| Plain text (no command, not a reply) | Send it to the Telegram lead with `sessions.send`; without a lead, a short hint to send a plain message or reply to a bot card |
 | Voice note | Transcribe it with OpenChamber local dictation and send the transcript to the Telegram lead; clear fallbacks when local dictation or ffmpeg is unavailable |
-| `/stop [session]` | Stop the running turn with `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
 | `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, lead, pulse, ledger, find, away, policy) |
 | `/help` | The command list |
 | `/unpair` | Remove this chat from the paired list (settings allowlist can still allow it) |
 | Reply to a bot message | Send the text to that message's session, or answer an open form field; with a lead, text goes to the lead and other form cards are stale |
-
-`<session>` accepts:
-
-- an index from the last `/sessions` in this chat (`/send 2 …`),
-- a full session id (`ses_…`),
-- a unique id prefix of at least four characters,
-- a unique title (exact match first, then substring); quote multi-word titles:
-  `/send "Fix parser" continue`.
 
 `/new <task>` starts a session in the project of the most recent top-level session and sends
 the task in the same call. OpenChamber 2.8 or newer is required. If no session or project is
@@ -148,7 +138,7 @@ started this way counts as Telegram activity for the `active` notification mode.
 
 The panel's notification mode is an override stored in service state; the `Turn
 notifications` field in Settings → Integrations is the default used before the panel sets
-one. `/new`, `/status`, `/sessions`, `/send` and `/stop` work from any allowed chat. Event cards are sent
+one. `/new`, `/status`, `/sessions` and `/digest` work from any allowed chat. Event cards are sent
 to the **primary chat** (the first paired chat, or the first ID in the settings allowlist);
 the panel shows which chat that is.
 
@@ -164,8 +154,8 @@ the 3-second poll retries. **Set** and **Clear lead** behave as before. While a 
 - only its `question-asked`, `permission-asked`, `turn-finished` and `turn-failed` events
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,
   forms, permissions or queued messages;
-- `/status`, `/sessions`, `/send`, `/stop` and `/digest` target the lead; `/new` explains
-  that the task should be sent to the lead; plain text that is not a command or a reply and
+- `/status`, `/sessions` and `/digest` target the lead; `/new` explains that the task should
+  be sent as a plain message to the lead; plain text that is not a command or a reply and
   transcribed voice notes go to the lead too;
 - `/cc` and its buttons still work because they are user-initiated; they never create
   session-event cards and never bypass lead-only event delivery;
@@ -361,8 +351,9 @@ to delete its data folder.
 - **`/new` needs OpenChamber 2.8 or newer** and a model selected for new sessions. It starts
   in the directory of the most recent top-level session; open a project or a session in
   OpenChamber first.
-- **Prompt budget.** OpenChamber lets a service send at most 60 prompts an hour; `/new` and
-  `/send` share that budget and report the limit when it is reached.
+- **Prompt budget.** OpenChamber lets a service send at most 60 prompts an hour; `/new`,
+  plain messages to the lead and replies share that budget and report the limit when it is
+  reached.
 - **One poller per bot.** Do not run two OpenChamber instances with the same bot token; a
   `getUpdates` conflict backs off but only one process can poll. Use a dedicated bot with
   no webhook set; a webhook makes `getUpdates` fail with a 409.

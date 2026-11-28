@@ -311,8 +311,8 @@ class Store {
    * Drop a session that OpenChamber reported as deleted. Registry and watch entries are
    * removed; message routes stay so old replies still resolve to the session (and fail
    * clearly in the host) instead of being sent somewhere else. Last-list indexes keep
-   * their positions with a null hole, so an old `/send <number>` cannot silently point
-   * at a different session.
+   * their positions with a null hole, so an old list index cannot silently point at a
+   * different session.
    */
   forgetSession(sessionId) {
     if (!sessionId) return;

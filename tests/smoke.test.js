@@ -528,7 +528,7 @@ test('smoke: a single lead gates delivery and commands, survives restart and lea
     assert.equal(h.hostCalls.filter((call) => call[0] === 'start').length, 0);
 
     const sentByDefault = await h.service.commands.handleMessage({
-      chatId: 100, userId: 100, text: '/send continue here', isPrivate: true, chatType: 'private',
+      chatId: 100, userId: 100, text: 'continue here', isPrivate: true, chatType: 'private',
     });
     assert.match(sentByDefault.text, /Sent to/);
     assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_seed', 'continue here']);
@@ -536,8 +536,8 @@ test('smoke: a single lead gates delivery and commands, survives restart and lea
     const stopped = await h.service.commands.handleMessage({
       chatId: 100, userId: 100, text: '/stop', isPrivate: true, chatType: 'private',
     });
-    assert.match(stopped.text, /Stopped/);
-    assert.deepEqual(h.hostCalls.find((call) => call[0] === 'stop'), ['stop', 'ses_seed']);
+    assert.match(stopped.text, /was removed/);
+    assert.equal(h.hostCalls.filter((call) => call[0] === 'stop').length, 0);
 
     h.service.store.recordMessage(100, 900, {
       sessionId: 'ses_1', sessionTitle: 'Fix parser', kind: 'finish',

@@ -247,8 +247,12 @@ test('/cc is in the bot command list and the help text', async () => {
   try {
     const list = h.commands.at(-1) ?? [];
     assert.ok(list.some((item) => item.command === 'cc'));
+    assert.ok(!list.some((item) => item.command === 'send' || item.command === 'stop'));
     await h.service.handleTelegramUpdate(messageUpdate(1, '/help'));
     assert.match(h.sent.at(-1).text, /\/cc/);
+    assert.doesNotMatch(h.sent.at(-1).text, /\/send/);
+    assert.doesNotMatch(h.sent.at(-1).text, /\/stop/);
+    assert.match(h.sent.at(-1).text, /plain message/);
   } finally {
     await h.service.stop();
     await fs.rm(dir, { recursive: true, force: true });

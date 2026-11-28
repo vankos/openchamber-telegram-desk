@@ -178,8 +178,8 @@ the underlying request is still open. Refs are removed with their form/permissio
   permissions for that session are closed with a note, but their state, refs and message
   routes stay: an old button press is a stale no-op, and an old reply still resolves to
   that session (the host answers “Session not found”) instead of being sent elsewhere.
-  Last `/sessions` indexes keep their positions with a `null` hole, so an old
-  `/send <number>` cannot silently address a different session.
+  The `/sessions` list index keeps its positions with a `null` hole when a session
+  disappears, so a stale index never shifts onto a different session.
 - A `session-archived` for the lead is handled like a deletion for delivery purposes: the
   registry/watch entry and queued cards are dropped, its open cards close with an archived
   note, the binding is cleared with `leadPaused: true`, and the primary chat is asked to
@@ -246,8 +246,8 @@ Every session event is checked before any handler runs:
 The callback flow uses the same rule: a callback ref whose `sessionId` is not the lead is
 closed as stale and acknowledged without calling the host. A reply to any bot
 message is sent to the lead, except a reply to another session's question card, which is
-closed as stale. `/status`, `/sessions`, `/send`, `/stop` and `/digest` use the lead;
-`/new` is refused with the lead title and a `/send` hint.
+closed as stale. `/status`, `/sessions` and `/digest` use the lead; `/new` is refused with the
+lead title and a plain-message hint.
 
 ### 4.1 Question
 
@@ -436,7 +436,8 @@ is only opened, never changed. A digest-less session is refused with `404 LEAD_N
   state, messages or logs. CC error bodies go through the same redaction as other errors.
 - **Rate limits.** Per-chat command and callback token buckets; per-session and global
   notification cooldowns; outbox pacing. Telegram 429 `retry_after` is honoured. OpenChamber
-  also limits a service to 60 prompts an hour; `/new` and `/send` share that budget.
+  also limits a service to 60 prompts an hour; `/new`, plain messages to the lead and replies
+  share that budget.
 - **No transcript logs.** Logs contain IDs, types and error codes, not message bodies or
   form answers. The outbox is the only place with rendered text, and it is pruned. Open
   form answers are persisted so a button or text reply still works after a restart; the
@@ -450,8 +451,6 @@ is only opened, never changed. A digest-less session is refused with `404 LEAD_N
 | `/status` | Waiting / busy / idle sessions with pending-answer markers; only the lead when bound |
 | `/sessions` | Recent sessions with IDs and indexes; only the lead when bound |
 | `/new <task>` | Start a session with `sessions.start` and send the task; refused when a lead is bound |
-| `/send <session> <text>` | Resolve by index, full ID, unique prefix or unique title; `sessions.send`; `/send <text>` targets the lead |
-| `/stop [session]` | Resolve; `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending requests, and events since the last digest |
 | `/cc` | Inline Chamber Control menu; user-initiated, allowed with a lead, no session event cards |
 | Voice note | Local STT (status gate → ffmpeg → dictation WebSocket) → `sessions.send` to the lead; a clear reply on any failure |

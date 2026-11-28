@@ -238,8 +238,6 @@ const createDeskService = ({
         { command: 'start', description: 'Pair this chat with a code' },
         { command: 'status', description: 'Sessions waiting, busy or idle' },
         { command: 'sessions', description: 'Recent sessions and IDs' },
-        { command: 'send', description: 'Send a message to a session' },
-        { command: 'stop', description: 'Stop a running session turn' },
         { command: 'digest', description: 'Summary since the last digest' },
         { command: 'cc', description: 'Chamber Control menu: inbox, queue, crew, pulse' },
         { command: 'help', description: 'Commands and reply routing' },

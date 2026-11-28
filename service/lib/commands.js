@@ -16,12 +16,10 @@ const {
   formatPairInvalid,
   formatSendSuccess,
   formatNewSession,
-  formatStopResult,
   formatLeadNewBlocked,
   formatLeadPaused,
-  formatLeadTargetOnly,
-  formatReplySent,
   formatNoTarget,
+  formatRemovedCommand,
   formatVoiceNoLead,
   formatVoiceEmpty,
   formatVoiceUnavailable,
@@ -53,27 +51,6 @@ const parseCommand = (text) => {
   const [raw, ...rest] = value.split(/\s+/);
   const command = raw.toLowerCase().replace(/@[a-z0-9_]+$/i, '');
   return { command, args: rest, rest: value.slice(raw.length).trim() };
-};
-
-/**
- * `/send <target> <text>` where <target> may be a number, an id, an id prefix, or a
- * quoted title. The quoted form is what makes multi-word titles usable.
- */
-const splitTarget = (args) => {
-  if (!args.length) return { target: '', text: '' };
-  const joined = args.join(' ');
-  const quoted = /^"([^"]+)"\s+([\s\S]+)$/.exec(joined);
-  if (quoted) return { target: quoted[1], text: quoted[2].trim() };
-  const singleQuoted = /^'([^']+)'\s+([\s\S]+)$/.exec(joined);
-  if (singleQuoted) return { target: singleQuoted[1], text: singleQuoted[2].trim() };
-  return { target: args[0], text: args.slice(1).join(' ').trim() };
-};
-
-const splitStopTarget = (args) => {
-  if (!args.length) return '';
-  const joined = args.join(' ');
-  const quoted = /^"([^"]+)"$/.exec(joined) ?? /^'([^']+)'$/.exec(joined);
-  return quoted ? quoted[1] : args[0];
 };
 
 const START_ERRORS = {
@@ -210,56 +187,6 @@ const createCommands = ({
     };
   };
 
-  const leadTarget = (session) => ({
-    id: session.id,
-    title: session.title ?? store.state.leadSessionTitle ?? session.id,
-  });
-
-  const resolveSession = async (target, chatId) => {
-    const value = String(target ?? '').trim().replace(/^[#@]/, '');
-    if (!value) return { error: 'A session is required.' };
-    const sessions = await listSessions({ includeSubagents: true, withStatus: false, limit: 100 });
-    if (!sessions.length) return { error: 'No sessions are known yet. Open one in OpenChamber or use /new <task>.' };
-    if (/^\d+$/.test(value)) {
-      const ids = store.lastSessionList(chatId);
-      const id = ids[Number(value) - 1];
-      const found = id ? sessions.find((session) => session.id === id) : null;
-      if (found) return { session: found };
-      return { error: `No session number ${value} in the last list. Run /sessions first.` };
-    }
-    const exact = sessions.find((session) => session.id === value);
-    if (exact) return { session: exact };
-    if (value.length >= 4) {
-      const prefixed = sessions.filter((session) => session.id.startsWith(value) || session.id.startsWith(`ses_${value}`));
-      if (prefixed.length === 1) return { session: prefixed[0] };
-      if (prefixed.length > 1) {
-        return { error: `Session prefix “${value}” is ambiguous: ${prefixed.slice(0, 5).map((s) => s.id).join(', ')}` };
-      }
-    }
-    if (/^ses_[A-Za-z0-9]+$/.test(value)) {
-      return {
-        session: {
-          id: value,
-          title: store.state.sessionRegistry[value]?.title ?? value,
-          directory: store.state.sessionRegistry[value]?.directory ?? null,
-          updatedAt: store.state.sessionRegistry[value]?.updatedAt ?? 0,
-        },
-      };
-    }
-    const lower = value.toLowerCase();
-    const exactTitle = sessions.filter((session) => (session.title ?? '').trim().toLowerCase() === lower);
-    if (exactTitle.length === 1) return { session: exactTitle[0] };
-    if (exactTitle.length > 1) {
-      return { error: `That title matches ${exactTitle.length} sessions. Use an ID prefix from /sessions.` };
-    }
-    const byTitle = sessions.filter((session) => (session.title ?? '').toLowerCase().includes(lower));
-    if (byTitle.length === 1) return { session: byTitle[0] };
-    if (byTitle.length > 1) {
-      return { error: `That title matches ${byTitle.length} sessions. Use an ID prefix from /sessions.` };
-    }
-    return { error: `Session “${value}” was not found. Try /sessions.` };
-  };
-
   const reply = (formatted) => ({ text: formatted.text, plain: formatted.plain });
 
   const deliver = async (sessionId, text, reason = 'Closed because a message arrived from Telegram.') => {
@@ -385,7 +312,7 @@ const createCommands = ({
 
   const handleCommand = async ({ chatId, userId, command, args, rest, messageId }) => {
     const lead = leadSession();
-    if (lead.paused && ['/status', '/sessions', '/new', '/send', '/stop', '/digest'].includes(command)) {
+    if (lead.paused && ['/status', '/sessions', '/new', '/digest'].includes(command)) {
       return reply(formatLeadPaused());
     }
     switch (command) {
@@ -436,66 +363,9 @@ const createCommands = ({
           return reply(formatError(startErrorMessage(error)));
         }
       }
-      case '/send': {
-        const { target, text } = splitTarget(args);
-        if (lead.sessionId) {
-          const wholeText = String(rest ?? '').trim() || [target, text].filter(Boolean).join(' ').trim();
-          if (!wholeText) return reply(formatError('Usage: /send <text>'));
-          if (args.length <= 1) return sendWithLead(lead, wholeText);
-          const resolved = await resolveSession(target, chatId);
-          if (resolved.session) {
-            if (resolved.session.id === lead.sessionId) return sendWithLead(lead, text);
-            return reply(formatLeadTargetOnly({ title: lead.title, sessionId: lead.sessionId }));
-          }
-          // A bare text that happens to start with a word is the default target: the lead.
-          if (/^\d+$/.test(target.replace(/^[#@]/, '')) || /^ses_/.test(target)) {
-            return reply(formatError(resolved.error));
-          }
-          return sendWithLead(lead, wholeText);
-        }
-        if (!target || !text) return reply(formatError('Usage: /send <session> <text>'));
-        const resolved = await resolveSession(target, chatId);
-        if (!resolved.session) return reply(formatError(resolved.error));
-        try {
-          return await sendToSession(resolved.session, text);
-        } catch (error) {
-          logger?.warn('sessions.send failed', { code: error?.code, status: error?.status });
-          return reply(formatError(safeError(error).message ?? 'Could not send to OpenChamber.'));
-        }
-      }
-      case '/stop': {
-        const target = splitStopTarget(args);
-        if (lead.sessionId) {
-          let session = leadTarget(await leadEntry());
-          if (target) {
-            const resolved = await resolveSession(target, chatId);
-            if (!resolved.session) return reply(formatError(resolved.error));
-            if (resolved.session.id !== lead.sessionId) {
-              return reply(formatLeadTargetOnly({ title: lead.title, sessionId: lead.sessionId }));
-            }
-            session = resolved.session;
-          }
-          try {
-            const result = await host.sessions.stop(session.id);
-            if (result?.stopped) store.touchSession(session.id, { status: 'idle' });
-            return reply(formatStopResult({ title: session.title ?? session.id, stopped: result?.stopped === true }));
-          } catch (error) {
-            logger?.warn('sessions.stop failed', { code: error?.code, status: error?.status });
-            return reply(formatError(safeError(error).message ?? 'Could not stop the session.'));
-          }
-        }
-        if (!target) return reply(formatError('Usage: /stop <session>'));
-        const resolved = await resolveSession(target, chatId);
-        if (!resolved.session) return reply(formatError(resolved.error));
-        try {
-          const result = await host.sessions.stop(resolved.session.id);
-          if (result?.stopped) store.touchSession(resolved.session.id, { status: 'idle' });
-          return reply(formatStopResult({ title: resolved.session.title ?? resolved.session.id, stopped: result?.stopped === true }));
-        } catch (error) {
-          logger?.warn('sessions.stop failed', { code: error?.code, status: error?.status });
-          return reply(formatError(safeError(error).message ?? 'Could not stop the session.'));
-        }
-      }
+      case '/send':
+      case '/stop':
+        return reply(formatRemovedCommand(command));
       case '/cc': {
         if (!menu || typeof menu.open !== 'function') {
           return reply(formatError('The Chamber Control menu is not available. Install and enable Chamber Control in OpenChamber.'));
@@ -593,7 +463,6 @@ const createCommands = ({
     handleVoice,
     handleCommand,
     listSessions,
-    resolveSession,
     isAllowed,
     currentAllowlist,
   };

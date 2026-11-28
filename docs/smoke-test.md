@@ -48,8 +48,9 @@ Expected: the bot username printed, one message delivered, no token in the outpu
 3. Send `/status` and `/sessions`; expected: only the lead is listed.
 4. Finish a turn in another top-level session; expected: no Telegram notice, and the
    panel's ignored count grows.
-5. Send `/new test task`; expected: a refusal that names the lead and points to `/send`.
-6. Send `/send hello`; expected: “Sent to …” for the lead.
+5. Send `/new test task`; expected: a refusal that names the lead and points to a plain
+   message.
+6. Send a plain message `hello`; expected: “Sent to …” for the lead.
 7. Delete or archive the lead in OpenChamber; expected: its open cards close, a notice
    “Telegram lead removed … Choose a new lead” arrives, and further events from other
    sessions stay silent. The panel shows the lead as paused.
@@ -121,8 +122,8 @@ If the agent opens an answerable page:
 3. Ask the agent for a reply longer than 4,000 characters. Expected: several messages, each
    mapped to the session; the last one carries the reply hint. Reply to any part with a
    follow-up; expected: the text reaches the session.
-4. Switch to `active`, send `/send <session> continue` from Telegram so the session
-   becomes active, finish it, and confirm the notice still arrives.
+4. Switch to `active`, send a plain message to the lead so the session becomes active,
+   finish it, and confirm the notice still arrives.
 5. Check the 20-second per-session cooldown: two quick finished events should not produce
    two messages.
 6. Switch the panel mode to `off`; finish another turn; expected: no message. `/digest`
@@ -139,13 +140,10 @@ If the agent opens an answerable page:
 - `/new` when no session or project is known — expected: the reply asks to open a project in
   OpenChamber first; no session starts.
 - `/status` — expected: counts plus waiting/busy/idle lines with session IDs.
-- `/sessions` — expected: numbered sessions. Then `/send 1 hello` sends “hello” to that
-  session.
-- `/send <id-prefix> another message` — expected: “Sent to …”.
-- `/stop 1` — expected: “Stopped …” when it was running, or “Nothing was running”.
+- `/sessions` — expected: numbered sessions with IDs.
 - With a lead set, send a plain message that is not a command and not a reply — expected:
-  “Sent to …” and the lead receives it. With no lead, the same message gets the “Reply to a
-  bot message …” hint and nothing is sent.
+  “Sent to …” and the lead receives it. With no lead, the same message gets the “Send a plain
+  message …” hint and nothing is sent.
 - Check `GET /api/dictation/status?provider=local` first: voice needs `available: true`.
   With a lead set, send a voice note saying “Hello, this is a voice note test” — expected:
   “🎤 Transcribed: …” with that text and the lead receives it. Without a lead, expected:
@@ -244,7 +242,7 @@ continue to work. No menu action may create or delete sessions.
 
 - A form question appears in Telegram and one button press answers the exact session.
 - A permission card offers only Allow once / Deny, and the answer reaches OpenChamber.
-- `/status`, `/sessions`, `/send`, `/stop`, `/digest` work from an allowed private chat.
+- `/status`, `/sessions` and `/digest` work from an allowed private chat.
 - `/cc` opens one message, every section is reachable, Back/Refresh/Close edit that message,
   and the menu works with a lead without sending session-event cards.
 - A CC menu action reaches the installed Chamber Control service; destructive actions stop

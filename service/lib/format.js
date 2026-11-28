@@ -262,7 +262,7 @@ const formatStatus = ({ sessions = [], now = Date.now() }) => {
     lines.push(`${statusIcon(session.status)} ${escapeHtml(sessionTitle(session.title, session.id))} — ${code(session.id)}${pending}${project ? ` · ${escapeHtml(project)}` : ''}`);
   }
   if (ordered.length > 18) lines.push(`<i>+${ordered.length - 18} more. Use /sessions for the list.</i>`);
-  lines.push('', '<i>/send &lt;session&gt; &lt;text&gt; · /stop &lt;session&gt;</i>');
+  lines.push('', '<i>Send a plain message to the Telegram lead, or reply to a bot message.</i>');
   const html = clipHtmlSafe(lines.join('\n'));
   return { text: html, plain: htmlToPlain(html) };
 };
@@ -282,7 +282,7 @@ const formatSessions = ({ sessions = [], now = Date.now() }) => {
     lines.push(`   ${code(session.id)}${project ? ` · ${escapeHtml(project)}` : ''} · ${updated}`);
   });
   if (sessions.length > 20) lines.push(`<i>+${sessions.length - 20} more.</i>`);
-  lines.push('', '<i>Use /send &lt;number|id&gt; &lt;text&gt; or /stop &lt;number|id&gt;.</i>');
+  lines.push('', '<i>Send a plain message to the Telegram lead, or reply to a bot message.</i>');
   const html = clipHtmlSafe(lines.join('\n'));
   return { text: html, plain: htmlToPlain(html) };
 };
@@ -338,13 +338,11 @@ const formatHelp = () => {
     '/status — waiting, busy and idle sessions',
     '/sessions — recent sessions and IDs',
     '/new &lt;task&gt; — start a new session with a task',
-    '/send &lt;session&gt; &lt;text&gt; — send a message',
-    '/stop &lt;session&gt; — stop a running turn',
     '/digest — summary since the last digest',
-    '/cc — Chamber Control menu: inbox, queue, crew, pulse',
+    '/cc — Chamber Control menu: inbox, queue, crew, pulse, lead',
     '/help — this list',
     '',
-    '<i>Reply to any bot message to send the text to the session it belongs to.</i>',
+    '<i>Send a plain message to the Telegram lead, or reply to any bot message.</i>',
   ].join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };
@@ -371,7 +369,7 @@ const formatPaired = ({ chatId, botUsername }) => {
     'This chat can now receive questions, permission requests and turn notifications.',
     `Chat ID: ${code(chatId)}`,
     '',
-    '/status · /sessions · /new · /send · /stop · /digest · /cc · /help',
+    '/status · /sessions · /new · /digest · /cc · /help',
   ].join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };
@@ -381,7 +379,7 @@ const formatAlreadyPaired = ({ botUsername }) => {
     '✅ This chat is already paired.',
     botUsername ? `<i>Bot: @${escapeHtml(botUsername)}</i>` : '',
     '',
-    '/status · /sessions · /new · /send · /stop · /digest · /cc · /help',
+    '/status · /sessions · /new · /digest · /cc · /help',
   ].filter(Boolean).join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };
@@ -403,13 +401,6 @@ const formatNewSession = ({ sessionId, directory }) => {
     `${code(sessionId)}${project ? ` · ${escapeHtml(project)}` : ''}`,
     '<i>The task was sent. Reply to this message to continue the session.</i>',
   ].join('\n'));
-  return { text: html, plain: htmlToPlain(html) };
-};
-
-const formatStopResult = ({ title, stopped }) => {
-  const html = stopped
-    ? `⏹ Stopped <b>${escapeHtml(sessionTitle(title))}</b>.`
-    : `Nothing was running in <b>${escapeHtml(sessionTitle(title))}</b>.`;
   return { text: html, plain: htmlToPlain(html) };
 };
 
@@ -437,15 +428,7 @@ const formatLeadPaused = () => {
 const formatLeadNewBlocked = ({ title, sessionId }) => {
   const html = clipHtmlSafe([
     `⚠️ A Telegram lead is set: ${bold(sessionTitle(title || sessionId))}.`,
-    '<i>Work goes through the lead: send the task to it with /send &lt;text&gt; or reply to one of its messages.</i>',
-  ].join('\n'));
-  return { text: html, plain: htmlToPlain(html) };
-};
-
-const formatLeadTargetOnly = ({ title, sessionId }) => {
-  const html = clipHtmlSafe([
-    `⚠️ Messages go only to the Telegram lead: ${bold(sessionTitle(title || sessionId))}.`,
-    '<i>Clear the lead in the Telegram Desk panel to message other sessions.</i>',
+    '<i>Work goes through the lead: send the task as a plain message or reply to one of its messages.</i>',
   ].join('\n'));
   return { text: html, plain: htmlToPlain(html) };
 };
@@ -456,9 +439,22 @@ const formatReplySent = (title) => {
 };
 
 const formatNoTarget = () => ({
-  text: 'Reply to a bot message that belongs to a session, or use /send &lt;session&gt; &lt;text&gt;.',
-  plain: 'Reply to a bot message that belongs to a session, or use /send <session> <text>.',
+  text: 'Send a plain message to the Telegram lead, or reply to a bot message.',
+  plain: 'Send a plain message to the Telegram lead, or reply to a bot message.',
 });
+
+const formatRemovedCommand = (command) => {
+  const html = command === '/stop'
+    ? [
+      '⛔ <b>/stop was removed.</b>',
+      'Stop a running turn from OpenChamber or from the Chamber Control menu (Pulse).',
+    ].join('\n')
+    : [
+      '⛔ <b>/send was removed.</b>',
+      'Send a plain message to the Telegram lead, or reply to a bot message.',
+    ].join('\n');
+  return { text: html, plain: htmlToPlain(html) };
+};
 
 const formatVoiceNoLead = () => {
   const html = [
@@ -541,13 +537,12 @@ module.exports = {
   formatPairInvalid,
   formatSendSuccess,
   formatNewSession,
-  formatStopResult,
   formatLeadRemoved,
   formatLeadPaused,
   formatLeadNewBlocked,
-  formatLeadTargetOnly,
   formatReplySent,
   formatNoTarget,
+  formatRemovedCommand,
   formatVoiceNoLead,
   formatVoiceEmpty,
   formatVoiceUnavailable,

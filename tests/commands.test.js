@@ -98,7 +98,7 @@ test('/status reports waiting, busy and idle sessions', async () => {
   assert.match(result.text, /Fix parser/);
 });
 
-test('/sessions stores indexes and /send resolves an index', async () => {
+test('/sessions stores the list index', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
@@ -107,20 +107,13 @@ test('/sessions stores indexes and /send resolves an index', async () => {
   });
   assert.match(sessions.text, /Fix parser/);
   assert.deepEqual(h.store.lastSessionList(100), ['ses_1', 'ses_2']);
-
-  const sent = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send 1 please continue', isPrivate: true, chatType: 'private',
-  });
-  assert.match(sent.text, /Sent to/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_1', 'please continue']);
 });
 
-test('a deleted session leaves /sessions and an old index cannot misroute', async () => {
+test('a deleted session leaves /sessions', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
   h.store.touchSession('ses_gone', { title: 'Deleted session', status: 'busy', directory: '/repo/gone' });
-  h.store.setLastSessionList(100, ['ses_1', 'ses_gone', 'ses_2']);
   await h.sessionEvents.handle({
     v: 1,
     requestId: 'req_deleted',
@@ -134,19 +127,6 @@ test('a deleted session leaves /sessions and an old index cannot misroute', asyn
     },
   });
   assert.equal(h.store.state.sessionRegistry.ses_gone, undefined);
-  assert.deepEqual(h.store.lastSessionList(100), ['ses_1', null, 'ses_2']);
-
-  const stale = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send 2 hello', isPrivate: true, chatType: 'private',
-  });
-  assert.match(stale.text, /No session number 2/);
-  assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
-
-  const shifted = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send 3 hello', isPrivate: true, chatType: 'private',
-  });
-  assert.match(shifted.text, /Sent to/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_2', 'hello']);
 
   const sessions = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: '/sessions', isPrivate: true, chatType: 'private',
@@ -211,37 +191,20 @@ test('/new explains a missing model', async () => {
   assert.equal(result.sessionId, undefined);
 });
 
-test('/send resolves a unique id prefix and closes an open form', async () => {
+test('/send and /stop are removed and never reach the host', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
-  const form = createFormState(
-    { sessionId: 'ses_1', sessionTitle: 'Fix parser', chatId: 100 },
-    { id: 'frm_1', title: 'Pick', fields: [{ key: 'x', type: 'string', title: 'X', required: true }] },
-  );
-  form.messageId = 500;
-  h.store.state.forms['ses_1:frm_1'] = form;
-  const result = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send ses_1 go', isPrivate: true, chatType: 'private',
-  });
-  assert.match(result.text, /Sent to/);
-  assert.equal(form.closed, true);
-});
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
 
-test('/send and /stop accept a quoted multi-word title', async () => {
-  const h = await makeHarness();
-  h.store.setPrimaryChat(100);
-  h.store.addPairedId(100);
-  const sent = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send "Fix parser" continue', isPrivate: true, chatType: 'private',
-  });
-  assert.match(sent.text, /Sent to/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_1', 'continue']);
-  const stopped = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/stop "Fix parser"', isPrivate: true, chatType: 'private',
-  });
-  assert.match(stopped.text, /Stopped/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'stop'), ['stop', 'ses_1']);
+  for (const text of ['/send hello', '/send ses_1 hi', '/stop', '/stop ses_1']) {
+    const result = await h.commands.handleMessage({
+      chatId: 100, userId: 100, text, isPrivate: true, chatType: 'private',
+    });
+    assert.match(result.text, /was removed/);
+    assert.match(result.text, /plain message|OpenChamber|Chamber Control menu/);
+  }
+  assert.equal(h.hostCalls.filter((call) => call[0] === 'send' || call[0] === 'stop').length, 0);
 });
 
 test('/digest records the digest time and reports pending answers', async () => {
@@ -303,7 +266,14 @@ test('unknown commands and plain text get a short help reply', async () => {
   const plain = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: 'hello', isPrivate: true, chatType: 'private',
   });
-  assert.match(plain.text, /Reply to a bot message/);
+  assert.match(plain.text, /Send a plain message/);
+  assert.match(plain.text, /reply to a bot message/i);
+  const help = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/help', isPrivate: true, chatType: 'private',
+  });
+  assert.doesNotMatch(help.text, /\/send/);
+  assert.doesNotMatch(help.text, /\/stop/);
+  assert.match(help.text, /plain message/);
 });
 
 test('plain text goes to the bound lead and keeps the hint when there is none', async () => {
@@ -323,7 +293,7 @@ test('plain text goes to the bound lead and keeps the hint when there is none', 
   const hint = await h.commands.handleMessage({
     chatId: 100, userId: 100, text: 'hello', isPrivate: true, chatType: 'private',
   });
-  assert.match(hint.text, /Reply to a bot message/);
+  assert.match(hint.text, /Send a plain message/);
   assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, before);
 });
 
@@ -396,7 +366,7 @@ test('a voice note without a lead is refused before transcription', async () => 
   assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
 });
 
-test('a lead scopes /status, /sessions, /send and /stop', async () => {
+test('a lead scopes /status and /sessions', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
@@ -418,38 +388,6 @@ test('a lead scopes /status, /sessions, /send and /stop', async () => {
   assert.match(sessions.text, /ses_2/);
   assert.doesNotMatch(sessions.text, /ses_1/);
   assert.deepEqual(h.store.lastSessionList(100), ['ses_2']);
-
-  const byDefault = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send hello there', isPrivate: true, chatType: 'private',
-  });
-  assert.match(byDefault.text, /Sent to/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_2', 'hello there']);
-
-  const byNumber = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send 1 another', isPrivate: true, chatType: 'private',
-  });
-  assert.match(byNumber.text, /Sent to/);
-  assert.deepEqual(h.hostCalls.filter((call) => call[0] === 'send').at(-1), ['send', 'ses_2', 'another']);
-
-  const sendsBefore = h.hostCalls.filter((call) => call[0] === 'send').length;
-  const other = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/send ses_1 no', isPrivate: true, chatType: 'private',
-  });
-  assert.match(other.text, /only to the Telegram lead/);
-  assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, sendsBefore);
-
-  const stopped = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/stop', isPrivate: true, chatType: 'private',
-  });
-  assert.match(stopped.text, /Stopped/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'stop'), ['stop', 'ses_2']);
-
-  const stopsBefore = h.hostCalls.filter((call) => call[0] === 'stop').length;
-  const stopOther = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: '/stop ses_1', isPrivate: true, chatType: 'private',
-  });
-  assert.match(stopOther.text, /only to the Telegram lead/);
-  assert.equal(h.hostCalls.filter((call) => call[0] === 'stop').length, stopsBefore);
 });
 
 test('a lead blocks /new and points the task at the lead', async () => {
@@ -462,7 +400,7 @@ test('a lead blocks /new and points the task at the lead', async () => {
   });
   assert.match(result.text, /Telegram lead/);
   assert.match(result.text, /Build release/);
-  assert.match(result.text, /\/send/);
+  assert.match(result.text, /plain message/);
   assert.equal(h.hostCalls.filter((call) => call[0] === 'start').length, 0);
 
   const noTask = await h.commands.handleMessage({
@@ -561,7 +499,7 @@ test('a paused lead rejects work commands until a new lead is chosen', async () 
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
   h.store.clearLeadSession({ paused: true });
-  for (const text of ['/status', '/sessions', '/send hello', '/stop', '/new do it', '/digest']) {
+  for (const text of ['/status', '/sessions', '/new do it', '/digest']) {
     const result = await h.commands.handleMessage({
       chatId: 100, userId: 100, text, isPrivate: true, chatType: 'private',
     });
