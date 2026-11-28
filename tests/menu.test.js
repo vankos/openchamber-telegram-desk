@@ -156,6 +156,23 @@ const fixtures = () => ({
     { id: 'rule_1', name: 'Allow tests', decision: 'allow', action: 'bash', resource: 'npm test', enabled: true },
     { id: 'rule_2', name: 'Deny push', decision: 'deny', action: 'bash', resource: 'git push', enabled: true },
   ],
+  lead: {
+    sessionId: 'ses_lead_main',
+    title: 'Main lead',
+    isMain: true,
+    pinned: true,
+    digest: {
+      needsYou: [],
+      now: ['Lead now'],
+      news: ['Lead news'],
+      suggestions: ['Lead suggestion'],
+      updatedAt: 12_000,
+    },
+  },
+  leads: [
+    { sessionId: 'ses_lead_main', title: 'Main lead', isMain: true, selected: true },
+    { sessionId: 'ses_lead_tg', title: 'Telegram lead', isMain: false, selected: false },
+  ],
 });
 
 const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
@@ -251,6 +268,31 @@ const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
       calls.push(['queueResume']);
       state.queue = { ...state.queue, paused: false };
       return { ok: true };
+    },
+    async lead() {
+      failIf('lead');
+      return { ok: true, lead: state.lead, leads: state.leads };
+    },
+    async setLead(sessionId) {
+      failIf('setLead');
+      calls.push(['setLead', sessionId]);
+      const target = state.leads.find((entry) => entry.sessionId === sessionId);
+      if (!target) throw new ChamberControlError('Lead not found', 'CC_NOT_FOUND', 404);
+      state.lead = {
+        ...state.lead,
+        sessionId: target.sessionId,
+        title: target.title,
+        isMain: target.isMain,
+        digest: {
+          ...state.lead.digest,
+          now: [`Now for ${target.title}`],
+          news: [],
+          suggestions: [],
+          updatedAt: now,
+        },
+      };
+      state.leads = state.leads.map((entry) => ({ ...entry, selected: entry.sessionId === sessionId }));
+      return { ok: true, lead: state.lead, leads: state.leads };
     },
     async workers() {
       failIf('workers');
@@ -412,7 +454,7 @@ test('main menu renders every section, the CC summary and short callbacks', asyn
   assert.match(payload.text, /CC v0\.1\.0/);
   assert.match(payload.text, /Now: <b>4<\/b> open/);
   const labels = payload.keyboard.flat().map((button) => button.text);
-  for (const label of ['Now', 'Queue', 'Crew', 'Pulse', 'Ledger', 'Find', 'Away', 'Policy', 'Refresh', 'Close']) {
+  for (const label of ['Now', 'Queue', 'Crew', 'Lead', 'Pulse', 'Ledger', 'Find', 'Away', 'Policy', 'Refresh', 'Close']) {
     assert.ok(labels.some((value) => value.includes(label)), `missing ${label}`);
   }
   for (const button of payload.keyboard.flat()) {
@@ -428,6 +470,7 @@ test('every section renders and Back returns to the main menu', async () => {
     ['Now', '📥 <b>Now</b>'],
     ['Queue', '🧵 <b>Queue</b>'],
     ['Crew', '👥 <b>Crew</b>'],
+    ['Lead', '🎯 <b>Lead Desk</b>'],
     ['Pulse', '📡 <b>Pulse</b>'],
     ['Ledger', '📜 <b>Ledger</b>'],
     ['Find', '🔎 <b>Find</b>'],
@@ -640,6 +683,43 @@ test('a non-http app address never becomes a session link', async () => {
     h.last().keyboard.flat().filter((button) => button.copy_text).map((button) => button.copy_text.text),
     ['ses_w1', 'ses_w2'],
   );
+});
+
+test('Lead Desk mirrors the lead digest and switches the selected lead', async () => {
+  const h = await makeHarness({ appUrl: 'http://127.0.0.1:57123' });
+  await h.open();
+  await h.pressScreen('lead');
+  const text = h.last().text;
+  assert.match(text, /Lead Desk/);
+  assert.match(text, /Main lead/);
+  assert.match(text, /Suggestions/);
+  assert.match(text, /Lead suggestion/);
+  assert.match(text, /New since your last message/);
+  assert.match(text, /Lead news/);
+  assert.match(text, /Now/);
+  assert.match(text, /Lead now/);
+  const open = findButton(h.last().keyboard, 'Open lead');
+  assert.equal(open.url, 'http://127.0.0.1:57123/?session=ses_lead_main');
+  assert.equal(open.callback_data, undefined);
+  assert.ok(findButton(h.last().keyboard, 'Use: Telegram lead'));
+  assert.equal(h.last().keyboard.flat().some((button) => button.text.includes('Lead suggestion')), false);
+
+  await h.pressAction('lead.select', { sessionId: 'ses_lead_tg' });
+  assert.deepEqual(h.calls.find((call) => call[0] === 'setLead'), ['setLead', 'ses_lead_tg']);
+  assert.match(h.last().text, /Telegram lead/);
+  assert.match(h.last().text, /Now for Telegram lead/);
+  assert.match(h.last().text, /Lead switched to Telegram lead/);
+  assert.equal(findButton(h.last().keyboard, 'Open lead').url, 'http://127.0.0.1:57123/?session=ses_lead_tg');
+  assert.ok(findButton(h.last().keyboard, 'Use: Main lead'));
+});
+
+test('Lead Desk copies the id when no app URL is known', async () => {
+  const h = await makeHarness();
+  await h.open();
+  await h.pressScreen('lead');
+  const copies = h.last().keyboard.flat().filter((button) => button.copy_text);
+  assert.deepEqual(copies.map((button) => button.copy_text.text), ['ses_lead_main']);
+  assert.equal(h.last().keyboard.flat().filter((button) => button.url).length, 0);
 });
 
 test('pulse Stop is confirmed, Stop/Retry/Send/Snooze/Resolve map to real CC calls', async () => {

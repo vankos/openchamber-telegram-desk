@@ -166,7 +166,7 @@ work while the lead is set. Use only read-only navigation for the first pass; do
 Cancel, Remove or Stop unless you intend to change something.
 
 1. Send `/cc`. Expected: one message titled **Chamber Control**, with a CC summary line and
-   buttons for Now, Queue, Crew, Pulse, Ledger, Find, Away, Policy, Refresh and Close.
+   buttons for Now, Queue, Crew, Lead, Pulse, Ledger, Find, Away, Policy, Refresh and Close.
 2. Press **Now**. Expected: the same message edits to open questions/permissions (or
    “Nothing is waiting for you”), with Back, Refresh and Close.
 3. Open an open question. Expected: a page question offers **Answer with text** and
@@ -180,23 +180,28 @@ Cancel, Remove or Stop unless you intend to change something.
    address is known. Open one; expected: Open, Copy id, Pause/Resume, Report, Remove. A
    deleted session has no Open/Copy button. Press **Remove** only to see the confirmation;
    then press **Keep it**. Expected: the worker and its session are unchanged.
-6. Press **Back**, then **Pulse**. Expected: open alerts. Open one; expected: Stop, Retry,
+6. Press **Back**, then **Lead**. Expected: the selected lead (by default the user's main
+   lead), with Suggestions, New since your last message and Now; Needs you when present.
+   **Open lead** opens that chat (or **Copy id** without an app address); **Refresh** reloads;
+   **Use: …** switches to another lead and back. Suggestions are text, not buttons. Do not
+   change real lead data.
+7. Press **Back**, then **Pulse**. Expected: open alerts. Open one; expected: Stop, Retry,
    Send, Snooze 15m, Resolve. Press **Stop** only to see the confirmation, then **Keep it**;
    no turn is stopped.
-7. Press **Back**, then **Ledger**. Expected: recent events, page 1/N, Next and Search.
+8. Press **Back**, then **Ledger**. Expected: recent events, page 1/N, Next and Search.
    Press **Search**, reply to the menu with a word; expected: the message edits to the
    filtered ledger. Do not send a word that matches secrets.
-8. Press **Back**, then **Find**. Press **Search**, reply with a harmless word; expected:
+9. Press **Back**, then **Find**. Press **Search**, reply with a harmless word; expected:
    grouped top results under **Sessions**, **Inbox**, **Tasks** and **Ledger**, with an empty
    line for any group that has no match and a labelled unavailable source if one read fails.
    Press **Back**.
-9. Press **Away**; expected: away state and counts. Do not press Go away unless you want
-   policy auto-answers held. Press **Policy**; expected: a read-only rule list.
-10. Press **Refresh** in a section; expected: the same section reloads. Press **Close**;
+10. Press **Away**; expected: away state and counts. Do not press Go away unless you want
+    policy auto-answers held. Press **Policy**; expected: a read-only rule list.
+11. Press **Refresh** in a section; expected: the same section reloads. Press **Close**;
     expected: the message becomes “Menu closed”.
-11. With a lead set, repeat step 1 and one section. Expected: the menu works and the lead
+12. With a lead set, repeat step 1 and one section. Expected: the menu works and the lead
     binding is unchanged; no session cards appear for menu actions.
-12. Inspect `state.json` and the service log. Expected: no CC runtime token; the menu state
+13. Inspect `state.json` and the service log. Expected: no CC runtime token; the menu state
     has opaque refs only. An old menu button after 30 minutes answers “expired”.
 
 If Chamber Control is absent or stopped: `/cc` must still open, show that it is unavailable,

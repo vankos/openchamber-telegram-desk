@@ -364,6 +364,8 @@ const createChamberControlClient = ({
     retryTask: (id) => post(`/api/tasks/${idPart(id)}/retry`),
     queuePause: (reason = '') => post('/api/queue/pause', { reason }),
     queueResume: () => post('/api/queue/resume'),
+    lead: () => get('/api/lead'),
+    setLead: (sessionId) => post('/api/lead', { sessionId }),
     workers: () => get('/api/crew/workers'),
     worker: (id) => get(`/api/crew/workers/${idPart(id)}`),
     pauseWorker: (id, reason = '') => post(`/api/crew/workers/${idPart(id)}/pause`, { reason }),

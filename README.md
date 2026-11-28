@@ -11,7 +11,7 @@ policy.
 
 Status: v1.4.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 188 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 190 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -46,6 +46,10 @@ requested.
   the transcript to the bound lead and acknowledges with a short preview. No audio is stored
   and no external speech service is used. Missing ffmpeg, a missing or still-downloading
   model, silence and timeouts produce a clear reply instead of a crash.
+- **Lead Desk.** `/cc` → **Lead** mirrors the selected lead's header-menu digest: title,
+  Suggestions, New since your last message and Now, plus Needs you when the lead wrote one.
+  Switch between the lead sessions OpenChamber knows, refresh, or open the lead's chat. The
+  digest is read-only and is never regenerated with a model.
 - **Session cleanup.** A session deleted in OpenChamber disappears from `/sessions`
   immediately, including non-lead sessions while a lead is set or delivery is paused. Its
   open question and permission cards close with a note, queued cards are dropped, and an
@@ -53,7 +57,7 @@ requested.
   shown instead of sending the text elsewhere.
 - **Commands.** `/new`, `/status`, `/sessions`, `/send`, `/stop`, `/digest`, `/cc`, `/help`.
 - **Chamber Control menu.** `/cc` opens one inline message with **Now**, **Queue**, **Crew**,
-  **Pulse**, **Ledger**, **Find**, **Away** and **Policy**. It edits that message for
+  **Lead**, **Pulse**, **Ledger**, **Find**, **Away** and **Policy**. It edits that message for
   navigation, has Back / Refresh / Close, and calls the installed Chamber Control service
   through OpenChamber's local guest-service proxy (or that service's loopback runtime when
   the proxy is not available). It degrades to an error card when Chamber Control is absent,
@@ -123,7 +127,7 @@ secret and do not sync or commit it.
 | Voice note | Transcribe it with OpenChamber local dictation and send the transcript to the Telegram lead; clear fallbacks when local dictation or ffmpeg is unavailable |
 | `/stop [session]` | Stop the running turn with `sessions.stop`; no argument stops the lead |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
-| `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, pulse, ledger, find, away, policy) |
+| `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, lead, pulse, ledger, find, away, policy) |
 | `/help` | The command list |
 | `/unpair` | Remove this chat from the paired list (settings allowlist can still allow it) |
 | Reply to a bot message | Send the text to that message's session, or answer an open form field; with a lead, text goes to the lead and other form cards are stale |
@@ -218,11 +222,21 @@ create session-event cards, and session-event delivery stays lead-only.
 | **Now** | Open questions and permissions | Permission **Allow once** / **Deny** (`POST /api/inbox/:id/answer`), simple form option answers (`values`), page questions as a real text reply (`{text}`), **Snooze 15m** (`/api/inbox/:id/snooze`) |
 | **Queue** | Queue counters and tasks | **Pause** / **Resume** (`/api/queue/pause`, `/resume`), **Approve** (`/api/tasks/:id/approve`), **Retry** (`/api/tasks/:id/retry`), **Cancel** with confirmation (`/api/tasks/:id/cancel`) |
 | **Crew** | Workers, status, load and last report | **Open** opens the worker's chat at `<app>/?session=<id>` (`url` button) when the app address is known, with **Copy id** on the worker card for a phone or another machine; without an address the button is **Copy id** (`copy_text`). A deleted worker session gets no button. **Pause** / **Resume**, **Report**, **Remove** with confirmation (`DELETE /api/crew/workers/:id`). Remove is registry-only and never deletes a worker session; busy workers offer a second, explicit force-remove confirmation. |
+| **Lead** | The selected lead's header-menu digest: title, Suggestions, New since your last message, Now (Needs you when present) | **Open lead** (`<app>/?session=<id>` or **Copy id**), **Refresh**, and **Use: …** to switch the selected lead (`GET/POST /api/lead`). Suggestions are read-only. |
 | **Pulse** | Watchdog alerts | **Stop** with confirmation, **Retry**, **Send** (text prompt), **Snooze 15m**, **Resolve** (`/api/pulse/action`, `/resolve`, `/snooze`) |
 | **Ledger** | Recent ledger events, 8 per page with **Next** / **Previous** | Read-only; **Search** uses a reply prompt and `/api/ledger?q=` |
 | **Find** | Grouped top results across sessions, inbox, tasks and ledger | Read-only; **Search** uses a reply prompt. Sessions come from `/api/search`, inbox/tasks are filtered locally from `/api/inbox` and `/api/tasks`, and ledger uses `/api/ledger?q=`; a failed source is labelled while the others still render |
 | **Away** | Away state and open counts | **Go away** (`POST /api/away`), **Back** (`POST /api/away/back`) |
 | **Policy** | Rules list | Read-only, so the Telegram surface cannot change policy |
+
+**Lead Desk.** The **Lead** section reads the digest from the installed Chamber Control service
+(`GET /api/lead`), which in turn reads `metadata.openchamber.lead.digest` from OpenChamber's
+local app API. The default is the user's **main lead** (the lead with a user work title), so the
+main lead is what you see; the Telegram lead and every other lead with a digest are one **Use: …**
+press away. The selection is shared with the Chamber Control page's **Lead** tab and is
+persisted there. The digest is never generated by Telegram Desk. **Open lead** is a URL button
+(`<app>/?session=<id>`) when the app origin is known, otherwise **Copy id**; suggestions are
+read-only in this phase.
 
 A worker's **Open** uses the app origin discovered for the CC client and appends
 `/?session=<sessionId>`, which the OpenChamber web UI resolves to that chat. When the origin is

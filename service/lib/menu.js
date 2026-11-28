@@ -152,7 +152,7 @@ const renderMain = ({ status = null, error = null } = {}) => {
     buttons: [
       [nav('📥 Now', { name: 'now' }), nav('🧵 Queue', { name: 'queue' })],
       [nav('👥 Crew', { name: 'crew' }), nav('📡 Pulse', { name: 'pulse' })],
-      [nav('📜 Ledger', { name: 'ledger', page: 0, q: '' }), nav('🔎 Find', { name: 'find' })],
+      [nav('🎯 Lead', { name: 'lead' }), nav('📜 Ledger', { name: 'ledger', page: 0, q: '' }), nav('🔎 Find', { name: 'find' })],
       [nav('🌙 Away', { name: 'away' }), nav('🛡 Policy', { name: 'policy' })],
       [nav('🔄 Refresh', { name: 'main' }), ...closeRow()],
     ],
@@ -456,6 +456,56 @@ const renderReport = ({ worker } = {}) => {
       closeRow(),
     ],
   };
+};
+
+const LEAD_LIMIT = 6;
+const LEAD_TEXT = 300;
+
+const leadDigestSection = (lines, title, items, empty) => {
+  lines.push('', `<b>${escapeHtml(title)}</b>`);
+  if (!items.length) {
+    lines.push(`<i>${escapeHtml(empty)}</i>`);
+    return;
+  }
+  for (const item of items.slice(0, LEAD_LIMIT)) lines.push(`• ${escapeHtml(clip(item, LEAD_TEXT))}`);
+  if (items.length > LEAD_LIMIT) lines.push(`<i>${items.length - LEAD_LIMIT} more in OpenChamber.</i>`);
+};
+
+const renderLead = ({ lead = null, leads = [], appUrl = null, notice = null } = {}) => {
+  const lines = ['🎯 <b>Lead Desk</b>', notice ? `<i>${escapeHtml(notice)}</i>` : null];
+  if (!lead) {
+    lines.push('', 'No lead digest found yet. Open a lead session and write its digest from the header menu.');
+  } else {
+    lines.push(
+      `<b>${escapeHtml(shortTitle(lead.title, 120))}</b>${lead.isMain ? ' · main lead' : ''}`,
+      `<i>${escapeHtml(lead.sessionId)}${lead.digest?.updatedAt ? ` · digest ${escapeHtml(formatRelative(lead.digest.updatedAt))}` : ''}</i>`,
+    );
+    const digest = lead.digest || {};
+    if (Array.isArray(digest.needsYou) && digest.needsYou.length) {
+      leadDigestSection(lines, 'Needs you', digest.needsYou, '');
+    }
+    leadDigestSection(lines, 'Suggestions', Array.isArray(digest.suggestions) ? digest.suggestions : [], 'No suggestions right now.');
+    leadDigestSection(lines, 'New since your last message', Array.isArray(digest.news) ? digest.news : [], 'Nothing new since your last message.');
+    leadDigestSection(lines, 'Now', Array.isArray(digest.now) ? digest.now : [], 'The lead has not written a now list yet.');
+  }
+  const rows = [];
+  if (lead) {
+    const link = sessionLink(appUrl, lead.sessionId);
+    const openAction = link ? url('↗ Open lead', link) : copy('🆔 Copy id', lead.sessionId);
+    rows.push([openAction, nav('🔄 Refresh', { name: 'lead' })]);
+  } else {
+    rows.push([nav('🔄 Refresh', { name: 'lead' })]);
+  }
+  const others = leads
+    .filter((entry) => entry && !entry.selected && entry.sessionId !== lead?.sessionId)
+    .slice(0, 3);
+  for (const other of others) {
+    rows.push([
+      action(`Use: ${shortTitle(other.title, 28)}`, 'lead.select', { sessionId: other.sessionId }, { name: 'lead' }),
+    ]);
+  }
+  rows.push([nav('⬅ Back', { name: 'main' })], closeRow());
+  return { ...result(lines), buttons: rows };
 };
 
 const renderPulse = ({ alerts = [], notice = null } = {}) => {
@@ -912,6 +962,13 @@ const createChamberMenu = ({
       const data = await cc.worker(screen.id);
       return { render: renderReport({ worker: data?.worker }), screen: { name: 'report', id: screen.id } };
     }
+    if (name === 'lead') {
+      const data = await cc.lead();
+      return {
+        render: renderLead({ lead: data?.lead ?? null, leads: data?.leads ?? [], appUrl, notice }),
+        screen: { name: 'lead' },
+      };
+    }
     if (name === 'pulse') {
       const data = await cc.pulse();
       return { render: renderPulse({ alerts: data?.alerts ?? [], notice }), screen: { name: 'pulse' } };
@@ -1085,6 +1142,13 @@ const createChamberMenu = ({
     if (name === 'worker.remove') {
       await cc.removeWorker(params.id, params.force === true);
       return { screen: { name: 'crew' }, notice: 'Worker removed from the registry. Its session was kept.' };
+    }
+    if (name === 'lead.select') {
+      const data = await cc.setLead(params.sessionId);
+      return {
+        screen: { name: 'lead' },
+        notice: `Lead switched to ${data?.lead?.title || params.sessionId}.`,
+      };
     }
     if (name === 'pulse.stop') {
       await cc.pulseAction({ action: 'stop', sessionId: params.sessionId });
@@ -1298,6 +1362,7 @@ module.exports = {
   renderCrew,
   renderWorker,
   renderReport,
+  renderLead,
   renderPulse,
   renderAlert,
   renderLedger,

@@ -380,6 +380,23 @@ It reads stdin, writes stdout, never touches disk, and is overridable with `FFMP
 The voice note is not persisted. `handleVoice` in the command layer applies the allowlist,
 rate limit and lead gate; a failure is a normal reply, never a thrown update handler.
 
+### 4.7 Lead Desk
+
+```
+/cc Lead ── GET /api/lead (CC service) ── GET /api/session[/:id] (app) ── metadata.openchamber.lead.digest
+        │
+        ├─ selected lead (shared with the CC page) ── title, Suggestions, News, Now, Needs you
+        ├─ Use: … ── POST /api/lead { sessionId } ── same selection
+        └─ Open lead / Copy id, Refresh, Back, Close
+```
+
+Chamber Control reads the app's session list and keeps only the lead digest metadata; the
+menu renders it read-only. The default is the user's main lead (`workTitle.by === "user"`),
+then a pinned lead, then the most recently updated digest lead. The Telegram lead and every
+other digest lead are `Use: …` candidates. The selection is `state.lead.sessionId` in CC and
+is shared by both surfaces. No model call is made, no digest is written, and the lead session
+is only opened, never changed. A digest-less session is refused with `404 LEAD_NOT_FOUND`.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
