@@ -62,7 +62,7 @@ test('formatTurnFinished sends the whole reply in parts under the limit', () => 
   assert.match(card.parts[0].text, /finished/);
   assert.match(card.parts[0].text, /line 0 /);
   assert.match(card.parts.at(-1).text, /line 599 /);
-  assert.match(card.parts.at(-1).text, /continue the session/);
+  assert.doesNotMatch(card.parts.at(-1).text, /continue the session/);
   for (const part of card.parts) {
     assert.ok(part.text.length <= 3900, `part too long: ${part.text.length}`);
     assert.ok(part.plain.length <= 3900);
@@ -86,11 +86,12 @@ test('formatTurnFinished escapes each part and marks a truncated reply', () => {
     assert.ok(part.text.length <= 3900);
   }
   assert.match(card.parts.at(-1).text, /truncated by OpenChamber/);
-  assert.match(card.parts.at(-1).text, /continue the session/);
+  assert.doesNotMatch(card.parts.at(-1).text, /continue the session/);
 
   const short = formatTurnFinished({ sessionTitle: 'Fix', reply: 'done', replyTruncated: false });
   assert.equal(short.parts.length, 1);
   assert.match(short.parts[0].text, /done/);
+  assert.doesNotMatch(short.parts[0].text, /continue the session/);
 
   const empty = formatTurnFinished({ sessionTitle: 'Fix', reply: '', replyTruncated: false });
   assert.equal(empty.parts.length, 1);
@@ -186,7 +187,26 @@ test('formatNewSession shows the id and project and escapes them', () => {
   assert.match(card.text, /ses_&lt;1&gt;/);
   assert.match(card.text, /My &amp; Co/);
   assert.match(card.plain, /ses_<1>/);
-  assert.match(card.plain, /Reply to this message/);
+  assert.match(card.plain, /The task was sent\./);
+  assert.doesNotMatch(card.plain, /continue the session/);
+  assert.doesNotMatch(card.plain, /Reply to this message/);
+});
+
+test('outgoing turn and new-session messages have no continue footer', () => {
+  const finished = formatTurnFinished({ sessionTitle: 'Fix', reply: 'the actual reply', replyTruncated: false });
+  const plain = finished.parts.map((part) => part.plain).join('\n');
+  assert.match(plain, /the actual reply/);
+  assert.doesNotMatch(plain, /continue the session/);
+  assert.doesNotMatch(plain, /Reply to this message/);
+  assert.ok(finished.rich);
+  assert.match(finished.rich.markdown, /the actual reply/);
+  assert.doesNotMatch(finished.rich.markdown, /continue the session/);
+  assert.doesNotMatch(finished.rich.markdown, /Reply to this message/);
+
+  const created = formatNewSession({ sessionId: 'ses_1', directory: '/repo' });
+  assert.match(created.plain, /New session started/);
+  assert.match(created.plain, /The task was sent\./);
+  assert.doesNotMatch(created.plain, /continue the session/);
 });
 
 test('formatDigest reports counts and pending answers', () => {

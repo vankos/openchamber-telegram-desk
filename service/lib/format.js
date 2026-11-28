@@ -181,32 +181,31 @@ const formatPermission = ({ sessionTitle: title, action, resources, message }) =
 
 const formatTurnFinished = ({ sessionTitle: title, reply, replyTruncated }) => {
   const head = `✅ <b>${escapeHtml(sessionTitle(title))}</b> finished.`;
-  const footer = '<i>Reply to this message to continue the session.</i>';
   const note = replyTruncated ? '<i>The reply was truncated by OpenChamber.</i>' : '';
-  const tail = [note, footer].filter(Boolean).join('\n');
   const body = stripControls(String(reply ?? '')).replace(/\r\n?/g, '\n').trim();
   const build = () => {
     if (!body) return null;
-    // Every part keeps room for the heading and the tail, so a part can be first or last.
-    const room = SAFE_MESSAGE - head.length - tail.length - 6;
+    // Every part keeps room for the heading and the truncation note, so a part can be first or last.
+    const room = SAFE_MESSAGE - head.length - note.length - 6;
     const chunks = splitEscapedText(body, Math.max(1, room));
     if (!chunks.length) return null;
     return chunks.map((chunk, index) => {
       const pieces = [];
       if (index === 0) pieces.push(head);
       pieces.push(chunk);
-      if (index === chunks.length - 1) pieces.push(tail);
+      if (index === chunks.length - 1 && note) pieces.push(note);
       const text = pieces.join('\n\n');
       return { text, plain: htmlToPlain(text) };
     });
   };
-  const parts = build() ?? [{ text: `${head}\n\n${tail}`, plain: htmlToPlain(`${head}\n\n${tail}`) }];
+  const empty = [head, note].filter(Boolean).join('\n\n');
+  const parts = build() ?? [{ text: empty, plain: htmlToPlain(empty) }];
   // Telegram rich text carries the agent's Markdown as-is; an over-long or refused one falls back to parts.
   let rich = null;
   if (body && body.length + 1000 <= RICH_LIMIT) {
     const heading = `**✅ ${escapeMarkdown(sessionTitle(title).replace(/\s+/g, ' '))} finished.**`;
     const richNote = replyTruncated ? '_The reply was truncated by OpenChamber._' : '';
-    const markdown = [heading, body, richNote, '_Reply to this message to continue the session._']
+    const markdown = [heading, body, richNote]
       .filter(Boolean)
       .join('\n\n');
     if (markdown.length <= RICH_LIMIT) rich = { markdown };
@@ -509,7 +508,7 @@ const formatNewSession = ({ sessionId, directory }) => {
   const html = clipHtmlSafe([
     '🆕 <b>New session started</b>',
     `${code(sessionId)}${project ? ` · ${escapeHtml(project)}` : ''}`,
-    '<i>The task was sent. Reply to this message to continue the session.</i>',
+    '<i>The task was sent.</i>',
   ].join('\n'));
   return { text: html, plain: htmlToPlain(html) };
 };

@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.7.0. The design and the SDK constraints are in
+Status: v1.7.1. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 216 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 217 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -36,7 +36,8 @@ requested.
   OpenChamber on purpose.
 - **Turn notices.** Finished turns send the agent's full reply, formatted as a Telegram rich
   message when it fits (32k characters) or split across ordinary messages otherwise. Failed
-  turns send a short error card. Per-session and global cooldowns apply when no lead is
+  turns send a short error card. The bot adds no reply-hint footer; replying to a notice
+  still continues its session. Per-session and global cooldowns apply when no lead is
   bound; the bound lead's notices bypass both so fast consecutive lead turns are delivered
   (outbox pacing and Telegram 429 handling still apply). The default mode is
   `all`; switch to `active` to hear only from sessions that recently interacted with
@@ -149,8 +150,9 @@ secret and do not sync or commit it.
 `/new <task>` starts a session in the project of the most recent top-level session and sends
 the task in the same call. OpenChamber 2.8 or newer is required. If no session or project is
 known yet, the command asks to open one in OpenChamber first. The confirmation shows the new
-session id and project and is routed to that session, so a reply continues it. A session
-started this way counts as Telegram activity for the `active` notification mode.
+session id and project, says “The task was sent.” and is routed to that session, so a reply
+continues it. A session started this way counts as Telegram activity for the `active`
+notification mode.
 
 The panel's notification mode is an override stored in service state; the `Turn
 notifications` field in Settings → Integrations is the default used before the panel sets
@@ -460,7 +462,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (216 tests)
+npm test          # node:test unit + smoke tests (217 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

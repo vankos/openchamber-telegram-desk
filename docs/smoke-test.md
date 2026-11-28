@@ -121,7 +121,8 @@ If the agent opens an answerable page:
 2. Expected: the agent's full reply, not an excerpt. A reply that fits arrives as one rich
    message with its Markdown rendered (bold, code, links, tables); the full text is present.
 3. Ask the agent for a reply longer than 4,000 characters. Expected: several messages, each
-   mapped to the session; the last one carries the reply hint. Reply to any part with a
+   mapped to the session; the last one carries the end of the reply. No “Reply to this
+   message to continue the session.” footer is appended. Reply to any part with a
    follow-up; expected: the text reaches the session.
 4. Switch to `active`, send a plain message to the lead so the session becomes active,
    finish it, and confirm the notice still arrives.
@@ -137,8 +138,9 @@ If the agent opens an answerable page:
 
 ## 5. Commands
 
-- `/new summarize the open TODOs` — expected: “New session started” with its id and project;
-  the task starts running in OpenChamber and a finish notice arrives. Reply to the
+- `/new summarize the open TODOs` — expected: “New session started” with its id and project
+  and “The task was sent.”, with no “Reply to this message to continue the session.”
+  footer; the task starts running in OpenChamber and a finish notice arrives. Reply to the
   confirmation with a follow-up; expected: it reaches the new session.
 - `/new` without a task — expected: the usage line; no session starts.
 - `/new` when no session or project is known — expected: the reply asks to open a project in

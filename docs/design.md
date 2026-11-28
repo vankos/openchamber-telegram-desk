@@ -536,8 +536,8 @@ anything. `/digest` remains lead-scoped, and event cards stay lead-only.
 top-level session: a service gets no context directory from the host, and `session.create`
 validates the directory. If no session or project is known, the command says so. The new
 session is recorded in the local registry as busy and watched, so `active` notifications
-include it. The confirmation message is entered into the message route table, so replying to
-it continues the session.
+include it. The confirmation says “The task was sent.” and is entered into the message route
+table, so replying to it continues the session; no reply-hint footer is appended.
 
 Notification modes (checked only after the lead gate):
 
@@ -560,7 +560,8 @@ when a mode or a remaining gate suppresses it.
 A finished turn is one Telegram rich message with the agent's Markdown when the reply fits
 the 32k rich-message cap; otherwise, or when Telegram refuses the rich message, the same
 reply goes as HTML parts under 3,900 characters each. Every part is mapped back to the
-session, so a reply to any part continues it; the last part carries the reply hint.
+session, so a reply to any part continues it. No reply-hint footer is appended to the
+message or to the `/new` confirmation; the confirmation keeps only “The task was sent.”
 
 ## 7. Test plan
 
