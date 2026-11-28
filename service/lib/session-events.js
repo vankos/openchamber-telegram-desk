@@ -18,6 +18,7 @@ const {
   renderDismissed,
 } = require('./forms');
 const { safeError } = require('./log');
+const { allowedImageRoots, extractReplyMedia, CAPTION_LIMIT } = require('./reply-media');
 
 const EVENT_TYPES = new Set([
   'turn-finished',
@@ -112,6 +113,9 @@ const createSessionEvents = ({
       plain: payload.plain ?? payload.parts?.[0]?.plain ?? null,
       parts: payload.parts ?? null,
       rich: payload.rich ?? null,
+      photos: Array.isArray(payload.photos) && payload.photos.length ? payload.photos : null,
+      caption: payload.caption ?? null,
+      captionPlain: payload.captionPlain ?? null,
       keyboard: payload.keyboard ?? null,
       sessionId: request.event.session.id,
       sessionTitle: request.content?.sessionTitle ?? null,
@@ -284,12 +288,35 @@ const createSessionEvents = ({
       markDelivery(request, 'suppressed', allowed.reason);
       return;
     }
+    const rawReply = String(request.content?.reply ?? '');
+    const registry = store.state.sessionRegistry[request.event.session.id] ?? {};
+    const media = extractReplyMedia(rawReply, {
+      roots: allowedImageRoots({
+        sessionDirectory: registry.directory || request.event.project?.directory || null,
+      }),
+    });
     const card = formatTurnFinished({
       sessionTitle: request.content?.sessionTitle ?? request.event.session.id,
-      reply: request.content?.reply ?? '',
+      reply: media.text,
       replyTruncated: request.content?.replyTruncated === true,
     });
-    enqueue(request, { ...card, kind: 'finish' });
+    const payload = { ...card, kind: 'finish' };
+    if (media.images.length) {
+      payload.photos = media.images;
+      // Telegram captions allow 1024 characters. A reply that fits rides on
+      // the first photo; a longer one keeps the normal text card after the
+      // album (rich parts included). The markup is already stripped above.
+      const onlyPart = Array.isArray(card.parts) && card.parts.length === 1 ? card.parts[0] : null;
+      if (onlyPart && onlyPart.plain.length <= CAPTION_LIMIT) {
+        payload.caption = onlyPart.text;
+        payload.captionPlain = onlyPart.plain;
+        payload.text = onlyPart.text;
+        payload.plain = onlyPart.plain;
+        delete payload.parts;
+        delete payload.rich;
+      }
+    }
+    enqueue(request, payload);
   };
 
   const handleTurnFailed = (request) => {

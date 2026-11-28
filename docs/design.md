@@ -543,6 +543,36 @@ suppresses duplicates across an overlapping poll and a restart; a task finished 
 last check is caught up once. The panel toggle is stored as `crewNotices.enabled` (default
 on) and `/status` prints its state.
 
+### 4.12 Outbound photos from a lead reply
+
+```
+turn-finished content.reply
+        │
+        ├─ extractReplyMedia        ![alt](target) and <img src>, nothing else
+        │    ├─ local path          inside temp/opencode, ~/Documents/Projects,
+        │    │                      or the lead session dir; realpath; ≤10 MB;
+        │    │                      JPEG/PNG by magic bytes
+        │    ├─ https URL           no credentials
+        │    └─ refused embed       stays as "🖼 alt — image not sent: reason"
+        ├─ formatTurnFinished       on the stripped text (no image markup)
+        └─ outbox item              photos[], caption/captionPlain or normal parts
+                 │
+                 ├─ 1 photo      sendPhoto (caption on it when it fits)
+                 ├─ 2–10 photos  sendMediaGroup album
+                 ├─ >10 photos   albums of 10, caption only on the first
+                 └─ no caption   text/rich parts after the photos
+```
+
+A caption rides on the first photo only when the whole card's plain text is at most 1,024
+characters; otherwise the existing text path runs after the photos. `store.addOutbox`
+persists the photo inputs, the caption and a `sentMedia` flag, so an outbox retry after a
+text failure does not upload the album twice. `sendPhoto`/`sendMediaGroup` are multipart
+calls with the same `TelegramError` mapping as JSON calls, so the outbox keeps 429 backoff
+and transient retries. Every returned message id is recorded with the session route, so a
+reply to any album item still reaches the lead. Files are not copied; the client reads the
+validated path at send time. The scanner only looks at explicit embeds, never at the
+filesystem at large.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.

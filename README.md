@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.10.0. The design and the SDK constraints are in
+Status: v1.11.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 242 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 262 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -62,6 +62,12 @@ requested.
   through OpenChamber's app prompt API, with the caption or a short default. Album items are
   sent individually with an album note; a missing lead gets a clear reply. The image is never
   flattened into a text path.
+- **Photos in lead replies.** An explicit `![alt](path)` or `<img src>` in the lead's final
+  reply is sent as a Telegram photo (2–10 as one album, more split into albums of ten), with
+  the reply text as the caption when it fits 1,024 characters and as a separate message
+  otherwise. Local files are limited to 10 MB JPEG/PNG under the temp opencode folder, the
+  Projects folder or the lead's own directory; https URLs are accepted. Missing or invalid
+  embeds stay as one short “image not sent” line and never fail the turn.
 - **Work view.** `/status` and `/sessions` show what is in progress, not only the lead:
   every Crew worker with its current task, queued tasks and last update, plus other
   busy/waiting OpenCode sessions with IDs. The bound lead is one small header line.
@@ -285,6 +291,30 @@ An album's items arrive as separate updates; each is sent with the album note (t
 caption is kept), so a group is never flattened into one text message. Image documents keep
 their filename; a non-image document is ignored. The temp file is local and pruned; the app
 prompt API is loopback.
+
+## Photos from the lead
+
+The lead's final reply can carry images as explicit embeds. Only `![alt](target)` and
+`<img src="target" alt="...">` are considered; the service never scans a folder:
+
+1. **Targets.** An absolute local path is accepted only inside `<OS temp>/opencode`,
+   `<home>/Documents/Projects` or the lead session's own directory. The real path is
+   checked, the file must be a regular file, at most 10 MB, and JPEG or PNG by its magic
+   bytes. Remote targets must be `https://` without credentials. Everything else is
+   refused.
+2. **Delivery.** One image goes as `sendPhoto`; 2–10 as one `sendMediaGroup` album; more
+   than ten split into albums of ten. Every returned message id is mapped to the session,
+   so replying to any photo or album item still routes to the lead.
+3. **Text.** The image markup is stripped. When the remaining card fits Telegram's 1,024
+   character caption limit, it rides on the first photo; otherwise the photos are sent
+   first and the normal text (or rich parts) follows. If the reply is only images, the
+   photo has no caption.
+4. **Failures.** A missing, oversized, non-image or out-of-root file is not fatal: its alt
+   text (or filename) stays in the text as
+   `🖼 proof.png — image not sent: file not found`. The turn still notifies. Sends use the
+   normal outbox, so 429 and transient errors retry; a retry after the text failed does not
+   upload the album again. There is no continue-session footer and reply routing is
+   unchanged.
 
 ## Work view
 
@@ -532,7 +562,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (242 tests)
+npm test          # node:test unit + smoke tests (262 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

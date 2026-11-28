@@ -2,6 +2,9 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 
 const { createTelegramClient, TelegramError } = require('../service/lib/telegram');
 
@@ -182,4 +185,122 @@ test('editMessageText treats not-modified as a no-op', async () => {
   });
   const result = await client.editMessageText({ chatId: 1, messageId: 2, text: 'x' });
   assert.equal(result, null);
+});
+
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+  'base64',
+);
+
+test('sendPhoto uploads a local file as multipart with the caption and reply', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-photo-'));
+  const file = path.join(dir, 'proof.png');
+  fs.writeFileSync(file, PNG);
+  try {
+    const { client, calls } = makeClient(async () => jsonResponse({ ok: true, result: { message_id: 9 } }));
+    const sent = await client.sendPhoto({
+      chatId: 5,
+      photo: { kind: 'path', path: file, name: 'proof.png', mime: 'image/png' },
+      caption: '<b>Proof</b>',
+      captionPlain: 'Proof',
+      replyToMessageId: 10,
+      disableNotification: true,
+    });
+    assert.equal(sent.message_id, 9);
+    const form = calls[0].options.body;
+    assert.ok(form instanceof FormData);
+    assert.equal(form.get('chat_id'), '5');
+    assert.equal(form.get('caption'), '<b>Proof</b>');
+    assert.equal(form.get('parse_mode'), 'HTML');
+    assert.equal(form.get('disable_notification'), 'true');
+    assert.deepEqual(JSON.parse(form.get('reply_parameters')), { message_id: 10, allow_sending_without_reply: true });
+    const uploaded = form.get('photo');
+    assert.ok(uploaded instanceof Blob);
+    assert.equal(uploaded.size, PNG.length);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sendPhoto accepts an https URL and falls back to a plain caption', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-photo-url-'));
+  const file = path.join(dir, 'proof.png');
+  fs.writeFileSync(file, PNG);
+  try {
+    let count = 0;
+    const { client, calls } = makeClient(async () => {
+      count += 1;
+      if (count === 1) return jsonResponse({ ok: false, error_code: 400, description: "Bad Request: can't parse entities" }, 400);
+      return jsonResponse({ ok: true, result: { message_id: 3 } });
+    });
+    await client.sendPhoto({
+      chatId: 5,
+      photo: { kind: 'url', url: 'https://example.com/proof.png' },
+      caption: '<b>broken',
+      captionPlain: 'Proof',
+    });
+    assert.equal(calls[0].options.body.get('photo'), 'https://example.com/proof.png');
+    const fallback = calls[1].options.body;
+    assert.equal(fallback.get('caption'), 'Proof');
+    assert.equal(fallback.get('parse_mode'), null);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sendMediaGroup attaches local photos and puts the caption on the first item', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-album-'));
+  const first = path.join(dir, 'one.png');
+  const second = path.join(dir, 'two.png');
+  fs.writeFileSync(first, PNG);
+  fs.writeFileSync(second, PNG);
+  try {
+    const { client, calls } = makeClient(async () => jsonResponse({
+      ok: true,
+      result: [{ message_id: 11 }, { message_id: 12 }],
+    }));
+    const sent = await client.sendMediaGroup({
+      chatId: 5,
+      photos: [
+        { kind: 'path', path: first, name: 'one.png', mime: 'image/png' },
+        { kind: 'path', path: second, name: 'two.png', mime: 'image/png' },
+      ],
+      caption: 'Both proofs',
+      captionPlain: 'Both proofs',
+    });
+    assert.deepEqual(sent.map((message) => message.message_id), [11, 12]);
+    const form = calls[0].options.body;
+    const media = JSON.parse(form.get('media'));
+    assert.deepEqual(media[0], { type: 'photo', media: 'attach://photo_0', caption: 'Both proofs', parse_mode: 'HTML' });
+    assert.deepEqual(media[1], { type: 'photo', media: 'attach://photo_1' });
+    assert.ok(form.get('photo_0') instanceof Blob);
+    assert.ok(form.get('photo_1') instanceof Blob);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a 429 on a photo upload stays transient with retry_after', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-photo-429-'));
+  const file = path.join(dir, 'proof.png');
+  fs.writeFileSync(file, PNG);
+  try {
+    const { client } = makeClient(async () => jsonResponse({
+      ok: false,
+      error_code: 429,
+      description: 'Too Many Requests: retry later',
+      parameters: { retry_after: 7 },
+    }, 429));
+    await assert.rejects(
+      () => client.sendPhoto({ chatId: 5, photo: { kind: 'path', path: file, name: 'proof.png', mime: 'image/png' } }),
+      (error) => {
+        assert.equal(error.transient, true);
+        assert.equal(error.retryAfter, 7);
+        assert.equal(error.code, 429);
+        return true;
+      },
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

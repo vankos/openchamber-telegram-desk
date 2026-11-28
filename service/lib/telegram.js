@@ -1,5 +1,7 @@
 'use strict';
 
+const fsp = require('node:fs/promises');
+
 const { redactString } = require('./log');
 
 class TelegramError extends Error {
@@ -83,6 +85,82 @@ const createTelegramClient = ({
     && /parse|entit|tag/i.test(error.description)
   );
 
+  // Photo and album uploads are multipart; the JSON `call` path cannot carry a
+  // file. The response errors keep the same shape, so the outbox retry and 429
+  // handling is unchanged.
+  const postForm = async (method, form, { timeoutMs = 30_000 } = {}) => {
+    if (!botToken) throw new TelegramError('Bot token is not configured', { method, code: 'NO_TOKEN', transient: false });
+    let response;
+    try {
+      response = await fetchImpl(`${base}/bot${botToken}/${method}`, {
+        method: 'POST',
+        headers: { Accept: 'application/json' },
+        body: form,
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+    } catch {
+      throw new TelegramError(`${method}: network error`, { method, transient: true });
+    }
+    let body = null;
+    try {
+      body = await response.json();
+    } catch {
+      body = null;
+    }
+    if (body && body.ok === true) return body.result;
+    const code = Number(body?.error_code ?? response.status ?? 0);
+    const description = String(body?.description ?? `HTTP ${response.status}`);
+    const retryAfter = Number(body?.parameters?.retry_after ?? 0) || null;
+    const transient = code === 429 || code >= 500 || response.status === 429 || response.status >= 500;
+    throw new TelegramError(`${method}: ${description}`, { method, code, description, transient, retryAfter });
+  };
+
+  const photoForm = async ({ chatId, photo, caption, captionPlain, replyToMessageId, disableNotification, plainCaption }) => {
+    const form = new FormData();
+    form.set('chat_id', String(chatId));
+    if (photo.kind === 'url') {
+      form.set('photo', photo.url);
+    } else {
+      const data = await fsp.readFile(photo.path);
+      form.set('photo', new Blob([data], { type: photo.mime || 'application/octet-stream' }), photo.name || 'photo.jpg');
+    }
+    const text = plainCaption ? captionPlain : caption;
+    if (text) {
+      form.set('caption', text);
+      if (!plainCaption) form.set('parse_mode', 'HTML');
+    }
+    if (disableNotification) form.set('disable_notification', 'true');
+    if (replyToMessageId) {
+      form.set('reply_parameters', JSON.stringify({ message_id: replyToMessageId, allow_sending_without_reply: true }));
+    }
+    return form;
+  };
+
+  const mediaGroupForm = async ({ chatId, photos, caption, captionPlain, replyToMessageId, disableNotification, plainCaption }) => {
+    const form = new FormData();
+    form.set('chat_id', String(chatId));
+    const media = [];
+    for (let index = 0; index < photos.length; index += 1) {
+      const photo = photos[index];
+      const item = { type: 'photo', media: photo.kind === 'url' ? photo.url : `attach://photo_${index}` };
+      if (index === 0 && (plainCaption ? captionPlain : caption)) {
+        item.caption = plainCaption ? captionPlain : caption;
+        if (!plainCaption) item.parse_mode = 'HTML';
+      }
+      media.push(item);
+      if (photo.kind !== 'url') {
+        const data = await fsp.readFile(photo.path);
+        form.set(`photo_${index}`, new Blob([data], { type: photo.mime || 'application/octet-stream' }), photo.name || `photo_${index}.jpg`);
+      }
+    }
+    form.set('media', JSON.stringify(media));
+    if (disableNotification) form.set('disable_notification', 'true');
+    if (replyToMessageId) {
+      form.set('reply_parameters', JSON.stringify({ message_id: replyToMessageId, allow_sending_without_reply: true }));
+    }
+    return form;
+  };
+
   return {
     setToken,
     get token() {
@@ -125,6 +203,54 @@ const createTelegramClient = ({
         const fallback = { ...payload, text: plain };
         delete fallback.parse_mode;
         return call('sendMessage', fallback);
+      }
+    },
+    async sendPhoto({
+      chatId,
+      photo,
+      caption = null,
+      captionPlain = null,
+      replyToMessageId = null,
+      disableNotification = false,
+    }) {
+      const build = (plainCaption) => photoForm({
+        chatId,
+        photo,
+        caption,
+        captionPlain,
+        replyToMessageId,
+        disableNotification,
+        plainCaption,
+      });
+      try {
+        return await postForm('sendPhoto', await build(false));
+      } catch (error) {
+        if (!captionPlain || !shouldFallbackToPlain(error)) throw error;
+        return postForm('sendPhoto', await build(true));
+      }
+    },
+    async sendMediaGroup({
+      chatId,
+      photos = [],
+      caption = null,
+      captionPlain = null,
+      replyToMessageId = null,
+      disableNotification = false,
+    }) {
+      const build = (plainCaption) => mediaGroupForm({
+        chatId,
+        photos,
+        caption,
+        captionPlain,
+        replyToMessageId,
+        disableNotification,
+        plainCaption,
+      });
+      try {
+        return await postForm('sendMediaGroup', await build(false));
+      } catch (error) {
+        if (!captionPlain || !shouldFallbackToPlain(error)) throw error;
+        return postForm('sendMediaGroup', await build(true));
       }
     },
     async sendRichMessage({

@@ -54,6 +54,66 @@ const createOutbox = ({
       onDelivered?.(item, message);
     };
 
+    // A lead reply may carry photos. Send them first so the captioned album
+    // appears above any separate text; every Telegram message id is mapped back
+    // to the session, so replying to any photo still routes to the lead.
+    const deliverMedia = async () => {
+      const photos = Array.isArray(item.photos) ? item.photos : [];
+      if (!photos.length) return { last: null };
+      let last = null;
+      let lastId = null;
+      for (let start = 0; start < photos.length; start += 10) {
+        const group = photos.slice(start, start + 10);
+        const caption = start === 0 ? item.caption : null;
+        const captionPlain = start === 0 ? item.captionPlain : null;
+        const replyToMessageId = start === 0 ? item.replyToMessageId : null;
+        const disableNotification = item.kind === 'finish';
+        if (group.length === 1) {
+          const message = await telegram.sendPhoto({
+            chatId: item.chatId,
+            photo: group[0],
+            caption,
+            captionPlain,
+            replyToMessageId,
+            disableNotification,
+          });
+          last = message;
+          lastId = recordRoute(message) ?? lastId;
+          continue;
+        }
+        const messages = await telegram.sendMediaGroup({
+          chatId: item.chatId,
+          photos: group,
+          caption,
+          captionPlain,
+          replyToMessageId,
+          disableNotification,
+        });
+        for (const message of Array.isArray(messages) ? messages : []) {
+          last = message;
+          lastId = recordRoute(message) ?? lastId;
+        }
+      }
+      return { last, lastId };
+    };
+
+    const media = item.sentMedia
+      ? { last: null, lastId: null, skipped: true }
+      : await deliverMedia();
+    if (item.caption && !media.skipped && media.last) {
+      // The reply fits the Telegram caption limit: the photos carry the text.
+      complete(media.last, media.lastId);
+      return;
+    }
+    if (!item.caption && media.last) {
+      // The photos are above; mark them before the text so a transient text
+      // failure does not upload the same album again. The text no longer needs
+      // to reply to the user's message: the first photo already does.
+      store.updateOutbox(item.id, { sentMedia: true, replyToMessageId: null });
+      item.sentMedia = true;
+      item.replyToMessageId = null;
+    }
+
     if (item.rich && !(item.sentParts > 0) && typeof telegram.sendRichMessage === 'function') {
       try {
         const message = await telegram.sendRichMessage({
