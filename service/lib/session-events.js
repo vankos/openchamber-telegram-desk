@@ -303,17 +303,27 @@ const createSessionEvents = ({
     const payload = { ...card, kind: 'finish' };
     if (media.images.length) {
       payload.photos = media.images;
-      // Telegram captions allow 1024 characters. A reply that fits rides on
-      // the first photo; a longer one keeps the normal text card after the
-      // album (rich parts included). The markup is already stripped above.
-      const onlyPart = Array.isArray(card.parts) && card.parts.length === 1 ? card.parts[0] : null;
-      if (onlyPart && onlyPart.plain.length <= CAPTION_LIMIT) {
-        payload.caption = onlyPart.text;
-        payload.captionPlain = onlyPart.plain;
-        payload.text = onlyPart.text;
-        payload.plain = onlyPart.plain;
+      if (!media.text.trim()) {
+        // An image-only reply carries no card text. Do not send the bare
+        // "✅ … finished." heading as a caption or as a message after the
+        // photos: the photo(s) are the whole reply.
         delete payload.parts;
         delete payload.rich;
+        payload.text = '';
+        payload.plain = null;
+      } else {
+        // Telegram captions allow 1024 characters. A reply that fits rides on
+        // the first photo; a longer one keeps the normal text card after the
+        // album (rich parts included). The markup is already stripped above.
+        const onlyPart = Array.isArray(card.parts) && card.parts.length === 1 ? card.parts[0] : null;
+        if (onlyPart && onlyPart.plain.length <= CAPTION_LIMIT) {
+          payload.caption = onlyPart.text;
+          payload.captionPlain = onlyPart.plain;
+          payload.text = onlyPart.text;
+          payload.plain = onlyPart.plain;
+          delete payload.parts;
+          delete payload.rich;
+        }
       }
     }
     enqueue(request, payload);

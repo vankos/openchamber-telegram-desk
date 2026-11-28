@@ -123,6 +123,27 @@ test('more than ten images split into albums and only the first carries the capt
   }
 });
 
+test('photos with no caption or text complete after the media without an empty message', async () => {
+  const h = await make();
+  try {
+    h.outbox.enqueue({
+      id: 'ob_image_only',
+      chatId: 100,
+      photos: [photo('one.png')],
+      text: '',
+      plain: null,
+      kind: 'finish',
+    });
+    await h.outbox.drain();
+    assert.equal(h.calls.photo.length, 1);
+    assert.equal(h.calls.photo[0].caption, null);
+    assert.equal(h.calls.message.length, 0, 'no empty text call follows the photo');
+    assert.equal(h.store.state.outbox.length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('a text too long for a caption is sent after the photos', async () => {
   const h = await make();
   try {

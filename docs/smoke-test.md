@@ -168,17 +168,20 @@ If the agent opens an answerable page:
    `![proof](C:\Users\Ivan\AppData\Local\Temp\opencode\proof.jpg)`. Expected: one Telegram
    photo, its caption is the reply card (“… finished.” plus the text), and no separate text
    message; the markdown is gone. Replying to the photo reaches the lead.
-2. Embed two images. Expected: one album; the caption is on the first item; each album
+2. Finish with only an image embed and no other text. Expected: the photo arrives with no
+   caption and no separate “finished” heading message; replying to the photo reaches the
+   lead.
+3. Embed two images. Expected: one album; the caption is on the first item; each album
    message is reply-routable. Embed 11: expected two albums (10 and 1), the caption only on
    the first.
-3. Embed an image and a reply longer than 1,024 characters. Expected: the photos arrive
+4. Embed an image and a reply longer than 1,024 characters. Expected: the photos arrive
    first without a caption, then the normal text (or rich parts), with the markup removed.
-4. Embed a missing file, a file over 10 MB, a non-image file and a path outside the temp
+5. Embed a missing file, a file over 10 MB, a non-image file and a path outside the temp
    opencode / Projects / session folder. Expected: one `🖼 alt — image not sent: <reason>`
    line each in the text notice; the turn still finishes and the bot keeps working.
-5. Embed an `https://` image URL. Expected: a photo. An `http://` URL, a relative path or a
+6. Embed an `https://` image URL. Expected: a photo. An `http://` URL, a relative path or a
    URL with credentials is reported as not sent.
-6. Send a text-only final reply. Expected: exactly the old behavior, no photo calls.
+7. Send a text-only final reply. Expected: exactly the old behavior, no photo calls.
 
 ### Voice / STT panel
 

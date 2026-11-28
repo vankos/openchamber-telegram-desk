@@ -97,11 +97,19 @@ const createOutbox = ({
       return { last, lastId };
     };
 
+    const hasText = (Array.isArray(item.parts) && item.parts.some((part) => String(part?.text ?? '').trim() || String(part?.plain ?? '').trim()))
+      || Boolean(String(item.text ?? '').trim() || String(item.plain ?? '').trim());
     const media = item.sentMedia
       ? { last: null, lastId: null, skipped: true }
       : await deliverMedia();
     if (item.caption && !media.skipped && media.last) {
       // The reply fits the Telegram caption limit: the photos carry the text.
+      complete(media.last, media.lastId);
+      return;
+    }
+    if (!item.caption && media.last && !hasText) {
+      // Image-only reply: the photos are the whole message, with no heading or
+      // empty text call after them.
       complete(media.last, media.lastId);
       return;
     }

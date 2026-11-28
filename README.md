@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.13.0. The design and the SDK constraints are in
+Status: v1.13.1. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 264 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 266 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -308,8 +308,9 @@ The lead's final reply can carry images as explicit embeds. Only `![alt](target)
    so replying to any photo or album item still routes to the lead.
 3. **Text.** The image markup is stripped. When the remaining card fits Telegram's 1,024
    character caption limit, it rides on the first photo; otherwise the photos are sent
-   first and the normal text (or rich parts) follows. If the reply is only images, the
-   photo has no caption.
+   first and the normal text (or rich parts) follows. If the stripped reply is empty
+   (only images), the photo(s) are sent with no caption and no separate “finished”
+   heading message.
 4. **Failures.** A missing, oversized, non-image or out-of-root file is not fatal: its alt
    text (or filename) stays in the text as
    `🖼 proof.png — image not sent: file not found`. The turn still notifies. Sends use the
@@ -578,7 +579,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (264 tests)
+npm test          # node:test unit + smoke tests (266 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

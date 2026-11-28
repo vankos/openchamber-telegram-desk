@@ -569,12 +569,14 @@ turn-finished content.reply
                  ├─ 2–10 photos  sendMediaGroup album
                  ├─ >10 photos   albums of 10, caption only on the first
                  └─ no caption   text/rich parts after the photos
+                      └─ image-only reply ── photos only, no caption or heading
 ```
 
 A caption rides on the first photo only when the whole card's plain text is at most 1,024
-characters; otherwise the existing text path runs after the photos. `store.addOutbox`
-persists the photo inputs, the caption and a `sentMedia` flag, so an outbox retry after a
-text failure does not upload the album twice. `sendPhoto`/`sendMediaGroup` are multipart
+characters; otherwise the existing text path runs after the photos. An image-only reply
+(stripped text empty) sends the photos alone: no caption and no bare “finished” heading
+message. `store.addOutbox` persists the photo inputs, the caption and a `sentMedia` flag, so
+an outbox retry after a text failure does not upload the album twice. `sendPhoto`/`sendMediaGroup` are multipart
 calls with the same `TelegramError` mapping as JSON calls, so the outbox keeps 429 backoff
 and transient retries. Every returned message id is recorded with the session route, so a
 reply to any album item still reaches the lead. Files are not copied; the client reads the

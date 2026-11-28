@@ -690,6 +690,40 @@ test('a lead reply with an embedded image sends a captioned photo and strips the
   }
 });
 
+test('a lead reply with only an image sends no caption and no heading message', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'opencode', 'lead-photo-only-'));
+  const file = path.join(dir, 'proof.png');
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await fs.writeFile(file, png);
+  try {
+    h.store.setLeadSession({ sessionId: 'ses_1', title: 'Lead' });
+    h.store.touchSession('ses_1', { title: 'Lead', status: 'busy' });
+    const request = baseEvent('turn-finished');
+    request.content = {
+      type: 'turn-finished',
+      sessionTitle: 'Lead',
+      reply: `![proof](${file})`,
+      replyTruncated: false,
+    };
+    await h.events.handle(request);
+    await settle();
+    await h.outbox.drain();
+
+    assert.equal(h.photos.length, 1);
+    assert.equal(h.photos[0].type, 'photo');
+    assert.equal(h.photos[0].caption, null, 'an image-only reply has no caption');
+    assert.equal(h.sent.length, 0, 'no separate heading message either');
+    assert.equal(h.store.messageRoute(100, 901).sessionId, 'ses_1');
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
 test('a lead reply too long for a caption sends the photos first and the text after', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'opencode', 'lead-photo-long-'));
