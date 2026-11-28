@@ -136,13 +136,22 @@ const fixtures = () => ({
       reason: 'Resolved already',
     },
   ],
-  ledger: Array.from({ length: 12 }, (_, index) => ({
-    at: 10_000 - index * 1_000,
-    type: index % 2 ? 'turn-finished' : 'turn-started',
-    sessionId: `ses_l${index}`,
-    sessionTitle: `Ledger session ${index}`,
-    summary: `Event number ${index}`,
-  })),
+  ledger: [
+    {
+      at: 12_000,
+      type: 'turn-finished',
+      sessionId: 'ses_fix',
+      sessionTitle: 'Fix parser',
+      summary: 'Fixed the parser and the retry path',
+    },
+    ...Array.from({ length: 12 }, (_, index) => ({
+      at: 10_000 - index * 1_000,
+      type: index % 2 ? 'turn-finished' : 'turn-started',
+      sessionId: `ses_l${index}`,
+      sessionTitle: `Ledger session ${index}`,
+      summary: `Event number ${index}`,
+    })),
+  ],
   policy: [
     { id: 'rule_1', name: 'Allow tests', decision: 'allow', action: 'bash', resource: 'npm test', enabled: true },
     { id: 'rule_2', name: 'Deny push', decision: 'deny', action: 'bash', resource: 'git push', enabled: true },
@@ -307,6 +316,7 @@ const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
     async search(q = '', limit = 10) {
       failIf('search');
       calls.push(['search', q, limit]);
+      if (q === 'zzz') return { ok: true, query: q, sessions: [] };
       return {
         ok: true,
         query: q,
@@ -630,16 +640,61 @@ test('ledger shows a page, Next goes older and search uses the next reply', asyn
   assert.match(h.last().text, /Event number 3/);
 });
 
-test('find shows the prompt and renders real CC search results', async () => {
+test('find renders grouped top results across sessions, inbox, tasks and the ledger', async () => {
   const h = await makeHarness();
   await h.open();
   await h.pressScreen('find');
   const search = findButton(h.last().keyboard, 'Search');
   await h.press(parseCallback(search.callback_data).ref);
   assert.match(h.last().text, /Reply to this message/);
-  await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'flaky test' });
-  assert.deepEqual(h.calls.find((call) => call[0] === 'search'), ['search', 'flaky test', 10]);
-  assert.match(h.last().text, /Result for flaky test/);
+  await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'fix' });
+  assert.deepEqual(h.calls.find((call) => call[0] === 'search'), ['search', 'fix', 10]);
+  const text = h.last().text;
+  for (const heading of ['🧭 Sessions', '📥 Inbox', '🧵 Tasks', '📜 Ledger']) {
+    assert.match(text, new RegExp(heading.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+  assert.match(text, /Result for fix/);
+  assert.match(text, /bash<\/b> · permission · open/);
+  assert.match(text, /Fix parser/);
+  assert.match(text, /Fix login<\/b> · running/);
+  assert.match(text, /Fixed the parser and the retry path/);
+});
+
+test('find shows an empty state when all four sources have no matches', async () => {
+  const h = await makeHarness();
+  await h.open();
+  await h.pressScreen('find');
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Search').callback_data).ref);
+  await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'zzz' });
+  assert.match(h.last().text, /No matches across sessions, inbox, tasks or the ledger/);
+  assert.match(h.last().text, /No matches in inbox/);
+  assert.match(h.last().text, /No matches in ledger/);
+});
+
+test('find keeps the other groups when sessions and tasks fail', async () => {
+  const h = await makeHarness({
+    overrides: {
+      fail: {
+        search: 'search source down',
+        tasks: 'tasks source down',
+      },
+    },
+  });
+  await h.open();
+  await h.pressScreen('find');
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Search').callback_data).ref);
+  await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'fix' });
+  const text = h.last().text;
+  assert.match(text, /2 sources unavailable; showing the rest/);
+  assert.match(text, /Sessions unavailable: search source down/);
+  assert.match(text, /Tasks unavailable: tasks source down/);
+  assert.match(text, /🧭 Sessions/);
+  assert.match(text, /🧵 Tasks/);
+  assert.match(text, /📥 Inbox/);
+  assert.match(text, /📜 Ledger/);
+  assert.match(text, /Fix parser/);
+  assert.match(text, /Fixed the parser and the retry path/);
+  assert.ok(!text.includes('Chamber Control is unavailable'));
 });
 
 test('away Go away and Back use the CC away endpoints', async () => {

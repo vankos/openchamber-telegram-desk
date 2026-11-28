@@ -74,7 +74,8 @@ const makeCc = () => {
     async policy() {
       return { rules: [] };
     },
-    async search() {
+    async search(q = '', limit = 10) {
+      calls.push(['search', q, limit]);
       return { sessions: [] };
     },
   };
@@ -89,6 +90,7 @@ const createHarness = async (dataDir) => {
   const callbackAnswers = [];
   const commands = [];
   const cc = makeCc();
+  const settingsState = { allowlist: '100' };
   const telegram = {
     token: TOKEN,
     setToken() {},
@@ -103,7 +105,7 @@ const createHarness = async (dataDir) => {
   const host = {
     available: true,
     async readSettings() {
-      return { 'bot-token': TOKEN, allowlist: '100', notify: 'active' };
+      return { 'bot-token': TOKEN, allowlist: settingsState.allowlist, notify: 'active' };
     },
     async needsConfiguration() { return { saved: true }; },
     sessions: {
@@ -144,7 +146,7 @@ const createHarness = async (dataDir) => {
   await service.refreshSettings({ force: true });
   await settle();
   service.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead project' });
-  return { service, port, sent, edits, callbackAnswers, commands, cc, logs, telegram, host };
+  return { service, port, sent, edits, callbackAnswers, commands, cc, logs, telegram, host, settingsState };
 };
 
 const messageUpdate = (id, text, chatId = 100, userId = 100) => ({
@@ -166,6 +168,31 @@ const callbackUpdate = (id, data, chatId = 100, messageId = 501) => ({
     message: { message_id: messageId, chat: { id: chatId, type: 'private' } },
   },
 });
+
+const replyUpdate = (id, text, { chatId = 100, userId = 100, messageId = 501 } = {}) => ({
+  update_id: id,
+  message: {
+    message_id: 1_000 + id,
+    chat: { id: chatId, type: 'private' },
+    from: { id: userId, is_bot: false },
+    text,
+    reply_to_message: {
+      message_id: messageId,
+      from: { id: 1, is_bot: true, username: 'desk_bot' },
+    },
+  },
+});
+
+const openFindPrompt = async (h) => {
+  await h.service.handleTelegramUpdate(messageUpdate(1, '/cc'));
+  assert.equal(h.sent.length, 1);
+  const find = h.sent[0].keyboard.flat().find((button) => button.text.includes('Find'));
+  await h.service.handleTelegramUpdate(callbackUpdate(2, find.callback_data, 100, 501));
+  const search = h.edits.at(-1).keyboard.flat().find((button) => button.text.includes('Search'));
+  await h.service.handleTelegramUpdate(callbackUpdate(3, search.callback_data, 100, 501));
+  assert.match(h.edits.at(-1).text, /Reply to this message/);
+  return 501;
+};
 
 test('/cc opens the menu for an allowlisted chat while a lead is set and sends no session events', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-service-'));
@@ -242,6 +269,48 @@ test('the CC runtime token never reaches state, messages or logs', async () => {
     assert.ok(!JSON.stringify(h.edits).includes(CC_SECRET));
     assert.ok(!JSON.stringify(h.logs).includes(CC_SECRET));
     assert.ok(!state.includes(SERVICE_TOKEN));
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('a non-allowlisted or unpaired chat cannot use a menu prompt reply to call CC', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-prompt-deny-'));
+  const h = await createHarness(dir);
+  try {
+    await openFindPrompt(h);
+    h.settingsState.allowlist = '';
+    h.service.store.removePairedId(100);
+    await h.service.refreshSettings({ force: true });
+    const sentBefore = h.sent.length;
+    const editsBefore = h.edits.length;
+    const callsBefore = h.cc.calls.length;
+    await h.service.handleTelegramUpdate(replyUpdate(4, 'private query'));
+    assert.equal(h.sent.length, sentBefore);
+    assert.equal(h.edits.length, editsBefore);
+    assert.equal(h.cc.calls.length, callsBefore);
+    assert.equal(h.service.store.leadSession().sessionId, 'ses_lead');
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('an allowlisted prompt reply still works while a lead is set', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-prompt-allow-'));
+  const h = await createHarness(dir);
+  try {
+    await openFindPrompt(h);
+    const sentBefore = h.sent.length;
+    await h.service.handleTelegramUpdate(replyUpdate(4, 'fix'));
+    assert.equal(h.sent.length, sentBefore);
+    assert.match(h.edits.at(-1).text, /🧭 Sessions/);
+    assert.match(h.edits.at(-1).text, /📥 Inbox/);
+    assert.match(h.edits.at(-1).text, /🧵 Tasks/);
+    assert.match(h.edits.at(-1).text, /📜 Ledger/);
+    assert.ok(h.cc.calls.some((call) => call[0] === 'search' && call[1] === 'fix'));
+    assert.equal(h.service.store.leadSession().sessionId, 'ses_lead');
   } finally {
     await h.service.stop();
     await fs.rm(dir, { recursive: true, force: true });

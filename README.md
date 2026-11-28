@@ -9,7 +9,7 @@ inbox, queue, crew, watchdog, ledger, search, away mode and policy.
 
 Status: v1.4.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 169 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 173 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -183,7 +183,7 @@ create session-event cards, and session-event delivery stays lead-only.
 | **Crew** | Workers, status, load and last report | **Pause** / **Resume**, **Report**, **Remove** with confirmation (`DELETE /api/crew/workers/:id`). Remove is registry-only and never deletes a worker session; busy workers offer a second, explicit force-remove confirmation. |
 | **Pulse** | Watchdog alerts | **Stop** with confirmation, **Retry**, **Send** (text prompt), **Snooze 15m**, **Resolve** (`/api/pulse/action`, `/resolve`, `/snooze`) |
 | **Ledger** | Recent ledger events, 8 per page with **Next** / **Previous** | Read-only; **Search** uses a reply prompt and `/api/ledger?q=` |
-| **Find** | Ranked sessions for a query | Read-only; **Search** uses a reply prompt and `/api/search?q=` |
+| **Find** | Grouped top results across sessions, inbox, tasks and ledger | Read-only; **Search** uses a reply prompt. Sessions come from `/api/search`, inbox/tasks are filtered locally from `/api/inbox` and `/api/tasks`, and ledger uses `/api/ledger?q=`; a failed source is labelled while the others still render |
 | **Away** | Away state and open counts | **Go away** (`POST /api/away`), **Back** (`POST /api/away/back`) |
 | **Policy** | Rules list | Read-only, so the Telegram surface cannot change policy |
 
@@ -328,7 +328,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (169 tests)
+npm test          # node:test unit + smoke tests (173 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

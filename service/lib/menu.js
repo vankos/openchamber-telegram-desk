@@ -525,7 +525,79 @@ const renderLedger = ({ items = [], page = 0, q = '', notice = null } = {}) => {
   return { ...result(lines), buttons: rows };
 };
 
-const renderFind = ({ q = '', results = [], notice = null } = {}) => {
+const FIND_LIMIT = 5;
+
+const findTerms = (query) => String(query ?? '').toLowerCase().split(/\s+/).filter(Boolean);
+
+const findScore = (text, terms) => {
+  const haystack = String(text ?? '').toLowerCase();
+  return terms.reduce((score, term) => score + (haystack.includes(term) ? 1 : 0), 0);
+};
+
+const loadFindGroups = async (cc, q) => {
+  const terms = findTerms(q);
+  const localRank = (items, textOf, atOf) => items
+    .map((item) => ({ item, score: findScore(textOf(item), terms), at: number(atOf(item)) }))
+    .filter((entry) => entry.score > 0)
+    .sort((left, right) => right.score - left.score || right.at - left.at)
+    .slice(0, FIND_LIMIT)
+    .map((entry) => entry.item);
+  const group = async (source, label, icon, read, normalize) => {
+    try {
+      const data = await read();
+      return { source, label, icon, ok: true, items: normalize(data).slice(0, FIND_LIMIT), error: null };
+    } catch (error) {
+      return {
+        source,
+        label,
+        icon,
+        ok: false,
+        items: [],
+        error: safeError(error).message ?? 'source unavailable',
+      };
+    }
+  };
+
+  return Promise.all([
+    group('sessions', 'Sessions', '🧭', () => cc.search(q, 10), (data) => (data?.sessions ?? []).map((entry) => ({
+      title: entry.sessionTitle || entry.title || entry.sessionId,
+      meta: `score ${number(entry.score)}`,
+      detail: entry.matches?.[0]?.summary || entry.snippet,
+    }))),
+    group('inbox', 'Inbox', '📥', () => cc.inbox({ all: true }), (data) => localRank(
+      data?.items ?? [],
+      (item) => [
+        item.title,
+        item.sessionTitle,
+        item.message,
+        item.action,
+        item.ask?.title,
+        Array.isArray(item.resources) ? item.resources.join(' ') : '',
+      ].filter(Boolean).join(' '),
+      (item) => item.createdAt,
+    ).map((item) => ({
+      title: item.title || item.ask?.title || item.action || 'Inbox item',
+      meta: `${item.kind || 'item'} · ${item.status || 'open'}`,
+      detail: item.sessionTitle,
+    }))),
+    group('tasks', 'Tasks', '🧵', () => cc.tasks(), (data) => localRank(
+      data?.tasks ?? [],
+      (task) => [task.title, task.prompt, task.error, task.result, task.directory, task.status].filter(Boolean).join(' '),
+      (task) => task.finishedAt || task.startedAt || task.createdAt,
+    ).map((task) => ({
+      title: task.title || task.id,
+      meta: `${task.status || 'queued'}${task.priority ? ` · priority ${number(task.priority)}` : ''}`,
+      detail: task.error || task.result,
+    }))),
+    group('ledger', 'Ledger', '📜', () => cc.ledger({ q, limit: 20 }), (data) => (data?.items ?? []).slice(0, FIND_LIMIT).map((item) => ({
+      title: item.summary || item.type || 'event',
+      meta: `${formatRelative(item.at)} · ${item.type || 'event'}`,
+      detail: item.sessionTitle || item.sessionId,
+    }))),
+  ]);
+};
+
+const renderFind = ({ q = '', groups = null, results = [], notice = null } = {}) => {
   const lines = [
     '🔎 <b>Find</b>',
     notice ? `<i>${escapeHtml(notice)}</i>` : null,
@@ -533,13 +605,43 @@ const renderFind = ({ q = '', results = [], notice = null } = {}) => {
   ];
   if (!q) {
     lines.push('', 'Press Search and reply to the prompt with a query. The next reply is used once.');
-  } else if (!results.length) {
-    lines.push('No matches.');
   } else {
-    for (const [index, entry] of results.slice(0, 8).entries()) {
-      lines.push(`${index + 1}. <b>${escapeHtml(shortTitle(entry.sessionTitle || entry.sessionId, 80))}</b> · score ${number(entry.score)}`);
-      const summary = entry.matches?.[0]?.summary || entry.snippet;
-      if (summary) lines.push(`   ${escapeHtml(clip(summary, 240))}`);
+    const list = groups ?? [{
+      source: 'sessions',
+      label: 'Sessions',
+      icon: '🧭',
+      ok: true,
+      items: results.map((entry) => ({
+        title: entry.sessionTitle || entry.title || entry.sessionId,
+        meta: `score ${number(entry.score)}`,
+        detail: entry.matches?.[0]?.summary || entry.snippet,
+      })),
+      error: null,
+    }];
+    const found = list.reduce((sum, entry) => sum + entry.items.length, 0);
+    const unavailable = list.filter((entry) => !entry.ok);
+    if (!found && !unavailable.length) {
+      lines.push('', 'No matches across sessions, inbox, tasks or the ledger.');
+    } else if (!found) {
+      lines.push('', '<i>No results from the available sources.</i>');
+    }
+    if (unavailable.length) {
+      lines.push(`<i>${unavailable.length} source${unavailable.length === 1 ? '' : 's'} unavailable; showing the rest.</i>`);
+    }
+    for (const entry of list) {
+      lines.push('', `<b>${entry.icon} ${escapeHtml(entry.label)}</b>`);
+      if (!entry.ok) {
+        lines.push(`⚠️ <i>${escapeHtml(entry.label)} unavailable: ${escapeHtml(clip(entry.error || 'source unavailable', 180))}</i>`);
+        continue;
+      }
+      if (!entry.items.length) {
+        lines.push(`<i>No matches in ${escapeHtml(entry.label.toLowerCase())}.</i>`);
+        continue;
+      }
+      for (const item of entry.items) {
+        lines.push(`• <b>${escapeHtml(shortTitle(item.title, 90))}</b> · ${escapeHtml(clip(item.meta || '', 60))}`);
+        if (item.detail) lines.push(`   ${escapeHtml(clip(item.detail, 220))}`);
+      }
     }
   }
   const rows = [];
@@ -792,9 +894,9 @@ const createChamberMenu = ({
           screen: { name: 'find' },
         };
       }
-      const data = await cc.search(screen.q, 10);
+      const groups = await loadFindGroups(cc, screen.q);
       return {
-        render: renderFind({ q: screen.q, results: data?.sessions ?? [], notice }),
+        render: renderFind({ q: screen.q, groups, notice }),
         screen: { name: 'find', q: screen.q },
       };
     }

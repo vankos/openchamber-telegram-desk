@@ -360,7 +360,8 @@ logged. Requests use a 6-second `AbortController` timeout.
   `Authorization: Bearer <OPENCHAMBER_SERVICE_TOKEN>` in constant time.
 - **Allowlist.** A message or callback is processed only when `from.id` or `chat.id` is in
   the effective allowlist (settings + paired IDs). Unauthorized messages are ignored;
-  unauthorized callbacks are acknowledged and dropped.
+  unauthorized callbacks are acknowledged and dropped. A reply to a menu prompt re-checks
+  the allowlist at reply time, so a chat unpaired after the prompt appeared cannot run it.
 - **Pairing.** Codes are 8 characters, 10-minute TTL, one use, private chats only, limited
   attempts per chat. A new pairing also sets the primary event chat if none exists.
 - **Token isolation.** The bot token lives only in the integration secret setting and
@@ -450,12 +451,15 @@ session, so a reply to any part continues it; the last part carries the reply hi
   is a short opaque ref; permission allow once/deny; simple question option answer; page
   question text answer; complex form read-only; queue pause/resume and approve/retry/cancel;
   crew pause/resume/report/registry-only remove and force remove; pulse
-  stop/retry/send/snooze/resolve; ledger paging and search; find prompt; away; policy
-  read-only; TTL expiry; action ref idempotency; destructive confirmations; unavailable and
-  not-ready cards; no CC token in state, messages or logs.
+  stop/retry/send/snooze/resolve; ledger paging and search; find prompt with grouped
+  sessions/inbox/tasks/ledger results, empty state and a partial-source failure; away;
+  policy read-only; TTL expiry; action ref idempotency; destructive confirmations;
+  unavailable and not-ready cards; no CC token in state, messages or logs.
 - Menu + lead integration: `/cc` opens for an allowlisted chat while a lead is set and sends
   no session events; menu callbacks do not change the lead; a non-lead event stays gated;
-  an unauthorized chat is ignored and its forged callback is refused.
+  an unauthorized chat is ignored and its forged callback is refused. A menu prompt reply
+  after unpaired/allowlist removal makes no CC call and sends nothing; an allowed reply
+  still works with a lead.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

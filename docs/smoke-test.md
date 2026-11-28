@@ -173,7 +173,9 @@ Cancel, Remove or Stop unless you intend to change something.
    Press **Search**, reply to the menu with a word; expected: the message edits to the
    filtered ledger. Do not send a word that matches secrets.
 8. Press **Back**, then **Find**. Press **Search**, reply with a harmless word; expected:
-   ranked session results. Press **Back**.
+   grouped top results under **Sessions**, **Inbox**, **Tasks** and **Ledger**, with an empty
+   line for any group that has no match and a labelled unavailable source if one read fails.
+   Press **Back**.
 9. Press **Away**; expected: away state and counts. Do not press Go away unless you want
    policy auto-answers held. Press **Policy**; expected: a read-only rule list.
 10. Press **Refresh** in a section; expected: the same section reloads. Press **Close**;

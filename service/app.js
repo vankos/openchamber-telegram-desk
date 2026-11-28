@@ -601,7 +601,10 @@ const createDeskService = ({
     );
     const replyTo = isOurBot ? message.reply_to_message.message_id : null;
     // A reply to a menu prompt is user input to the menu, never a session message.
-    if (replyTo && menu && !String(message.text).trim().startsWith('/')) {
+    // The prompt table is keyed by chat, so re-check the allowlist here: a chat that
+    // was paired when the prompt was created may have been removed since.
+    const allowed = commands.isAllowed({ userId: message.from.id, chatId: message.chat.id });
+    if (replyTo && menu && allowed && !String(message.text).trim().startsWith('/')) {
       const handled = await menu.handleText({
         chatId: message.chat.id,
         userId: message.from.id,
