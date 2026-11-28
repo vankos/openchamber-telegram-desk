@@ -1,5 +1,6 @@
 import { connectHost } from '@openchamber/sdk';
 import { applyHostReady } from '@openchamber/sdk/ui';
+import { isTransientHostError, sessionListErrorText } from './lead-picker.mjs';
 
 const host = connectHost();
 const $ = (id) => document.getElementById(id);
@@ -12,6 +13,8 @@ const state = {
   busy: new Set(),
   sessions: [],
   sessionsLoading: false,
+  sessionsError: null,
+  leadSelectionTouched: false,
   leadOptionsKey: '',
   testResult: '',
   pairResult: '',
@@ -73,7 +76,14 @@ const readBody = (response) => {
 };
 
 const request = async (method, path, body) => {
-  const response = await host.serviceRequest({ method, path, ...(body === undefined ? {} : { body }) });
+  // The host service proxy takes the request body as a JSON string. An object
+  // body is refused before it reaches the service and shows up as a host
+  // timeout in the panel.
+  const response = await host.serviceRequest({
+    method,
+    path,
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+  });
   return { status: response?.status ?? 0, body: readBody(response) };
 };
 
@@ -83,6 +93,7 @@ const serviceError = (error) => {
   if (error.code === 'DISABLED') return 'The extension is paused in Settings → Extensions.';
   if (error.code === 'SERVICE_FAILED') return 'The local service failed to start. Check the OpenChamber logs.';
   if (error.code === 'REQUEST_FAILED') return 'The service did not answer. It may have restarted.';
+  if (isTransientHostError(error)) return 'OpenChamber host is busy; retrying…';
   return error.message || String(error);
 };
 
@@ -221,6 +232,17 @@ const renderNotify = (status) => {
   setText('notify-hint', `Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. The default is all. Current value: ${source}.`);
 };
 
+const renderLeadSessionsStatus = () => {
+  const status = $('lead-sessions-status');
+  const retry = $('lead-retry-button');
+  if (!status || !retry) return;
+  const message = state.sessionsError ? sessionListErrorText(state.sessionsError) : '';
+  status.textContent = message;
+  status.classList.toggle('hidden', !message);
+  retry.classList.toggle('hidden', !message);
+  retry.disabled = state.sessionsLoading;
+};
+
 const renderLeadSessions = () => {
   const select = $('lead-session');
   if (!select) return;
@@ -232,10 +254,12 @@ const renderLeadSessions = () => {
   }
   const optionsKey = JSON.stringify([
     lead?.sessionId ?? null,
+    state.sessionsError ? 'error' : 'ok',
     sessions.map((session) => [session.id, session.title ?? null, session.status ?? null]),
   ]);
   if (optionsKey === state.leadOptionsKey) {
     if (sessions.some((session) => session.id === currentValue)) select.value = currentValue;
+    renderLeadSessionsStatus();
     return;
   }
   state.leadOptionsKey = optionsKey;
@@ -243,8 +267,9 @@ const renderLeadSessions = () => {
   if (!sessions.length) {
     const option = document.createElement('option');
     option.value = '';
-    option.textContent = 'No sessions known yet';
+    option.textContent = state.sessionsError ? 'Sessions unavailable — Retry' : 'No sessions known yet';
     select.append(option);
+    renderLeadSessionsStatus();
     return;
   }
   for (const session of sessions) {
@@ -254,10 +279,14 @@ const renderLeadSessions = () => {
     option.textContent = `${title} — ${session.id}${session.status ? ` (${session.status})` : ''}`;
     select.append(option);
   }
-  const desired = sessions.some((session) => session.id === currentValue)
-    ? currentValue
+  // Until the user picks a row, keep the active lead selected; after a manual
+  // choice, a 3-second status refresh must not reset the picker.
+  const preferred = state.leadSelectionTouched ? currentValue : (lead?.sessionId || currentValue);
+  const desired = sessions.some((session) => session.id === preferred)
+    ? preferred
     : (lead?.sessionId || sessions[0].id);
   select.value = desired;
+  renderLeadSessionsStatus();
 };
 
 const renderLead = (status) => {
@@ -279,16 +308,22 @@ const renderLead = (status) => {
 const loadSessions = async () => {
   if (state.sessionsLoading || document.hidden) return;
   state.sessionsLoading = true;
+  renderLeadSessionsStatus();
   try {
     const result = await request('GET', '/sessions');
     if (result.status === 200 && result.body.ok !== false) {
       state.sessions = Array.isArray(result.body.sessions) ? result.body.sessions : [];
-      renderLeadSessions();
+      state.sessionsError = null;
+    } else {
+      state.sessionsError = { message: result.body.error || `HTTP ${result.status}` };
     }
-  } catch {
-    // Keep the previous list; the picker still shows a bindable lead if it is known.
+  } catch (error) {
+    // Keep the previous list and the current lead; a host timeout stays a small
+    // retry note instead of replacing the panel with an error banner.
+    state.sessionsError = error;
   } finally {
     state.sessionsLoading = false;
+    renderLeadSessions();
   }
 };
 
@@ -437,8 +472,15 @@ const loadStatus = async () => {
       renderStatus(state.status);
     }
   } catch (error) {
-    state.error = error;
-    renderStatus(state.status);
+    if (isTransientHostError(error) && state.status) {
+      // A busy host must not replace a good snapshot with a red timeout banner;
+      // the 3-second poll retries and the next answer restores the status.
+      state.error = null;
+      renderStatus(state.status);
+    } else {
+      state.error = error;
+      renderStatus(state.status);
+    }
   } finally {
     state.loading = false;
     state.lastLoadedAt = Date.now();
@@ -537,6 +579,8 @@ const bind = () => {
   $('notify-mode').addEventListener('change', () => void changeNotifyMode());
   $('lead-set-button').addEventListener('click', () => void setLead());
   $('lead-clear-button').addEventListener('click', () => void clearLead());
+  $('lead-retry-button').addEventListener('click', () => void loadSessions());
+  $('lead-session').addEventListener('change', () => { state.leadSelectionTouched = true; });
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) {
       void loadStatus();

@@ -1982,6 +1982,20 @@ ${GUEST_SCROLLBAR_CSS}
 ${UI_SIZE_CSS}
 ${GUEST_UI_LOOK_CSS}`;
 
+  // panel/src/lead-picker.mjs
+  var isTransientHostError = (error) => Boolean(error && (error.code === "HOST_TIMEOUT" || error.code === "HOST_UNAVAILABLE"));
+  var sessionListErrorText = (error) => {
+    if (!error) return "";
+    if (isTransientHostError(error)) {
+      return "The OpenChamber host did not answer in time; the sessions list will retry.";
+    }
+    if (error.code === "NO_SERVICE") return "The local service is not approved yet.";
+    if (error.code === "DISABLED") return "The extension is paused in Settings \u2192 Extensions.";
+    if (error.code === "SERVICE_FAILED") return "The local service failed to start. Check the OpenChamber logs.";
+    if (error.code === "REQUEST_FAILED") return "The service did not answer; it may have restarted.";
+    return error.message || String(error);
+  };
+
   // panel/src/main.mjs
   var host = connectHost();
   var $ = (id) => document.getElementById(id);
@@ -1993,6 +2007,8 @@ ${GUEST_UI_LOOK_CSS}`;
     busy: /* @__PURE__ */ new Set(),
     sessions: [],
     sessionsLoading: false,
+    sessionsError: null,
+    leadSelectionTouched: false,
     leadOptionsKey: "",
     testResult: "",
     pairResult: "",
@@ -2047,7 +2063,11 @@ ${GUEST_UI_LOOK_CSS}`;
     return body ?? {};
   };
   var request = async (method, path, body) => {
-    const response = await host.serviceRequest({ method, path, ...body === void 0 ? {} : { body } });
+    const response = await host.serviceRequest({
+      method,
+      path,
+      ...body === void 0 ? {} : { body: JSON.stringify(body) }
+    });
     return { status: response?.status ?? 0, body: readBody(response) };
   };
   var serviceError = (error) => {
@@ -2056,6 +2076,7 @@ ${GUEST_UI_LOOK_CSS}`;
     if (error.code === "DISABLED") return "The extension is paused in Settings \u2192 Extensions.";
     if (error.code === "SERVICE_FAILED") return "The local service failed to start. Check the OpenChamber logs.";
     if (error.code === "REQUEST_FAILED") return "The service did not answer. It may have restarted.";
+    if (isTransientHostError(error)) return "OpenChamber host is busy; retrying\u2026";
     return error.message || String(error);
   };
   var setBusy = (key, value) => {
@@ -2185,6 +2206,16 @@ ${GUEST_UI_LOOK_CSS}`;
     const source = preferences.override ? "set here" : `from settings: ${preferences.setting}`;
     setText2("notify-hint", `Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. The default is all. Current value: ${source}.`);
   };
+  var renderLeadSessionsStatus = () => {
+    const status = $("lead-sessions-status");
+    const retry = $("lead-retry-button");
+    if (!status || !retry) return;
+    const message = state.sessionsError ? sessionListErrorText(state.sessionsError) : "";
+    status.textContent = message;
+    status.classList.toggle("hidden", !message);
+    retry.classList.toggle("hidden", !message);
+    retry.disabled = state.sessionsLoading;
+  };
   var renderLeadSessions = () => {
     const select = $("lead-session");
     if (!select) return;
@@ -2196,10 +2227,12 @@ ${GUEST_UI_LOOK_CSS}`;
     }
     const optionsKey = JSON.stringify([
       lead?.sessionId ?? null,
+      state.sessionsError ? "error" : "ok",
       sessions.map((session) => [session.id, session.title ?? null, session.status ?? null])
     ]);
     if (optionsKey === state.leadOptionsKey) {
       if (sessions.some((session) => session.id === currentValue)) select.value = currentValue;
+      renderLeadSessionsStatus();
       return;
     }
     state.leadOptionsKey = optionsKey;
@@ -2207,8 +2240,9 @@ ${GUEST_UI_LOOK_CSS}`;
     if (!sessions.length) {
       const option = document.createElement("option");
       option.value = "";
-      option.textContent = "No sessions known yet";
+      option.textContent = state.sessionsError ? "Sessions unavailable \u2014 Retry" : "No sessions known yet";
       select.append(option);
+      renderLeadSessionsStatus();
       return;
     }
     for (const session of sessions) {
@@ -2218,8 +2252,10 @@ ${GUEST_UI_LOOK_CSS}`;
       option.textContent = `${title} \u2014 ${session.id}${session.status ? ` (${session.status})` : ""}`;
       select.append(option);
     }
-    const desired = sessions.some((session) => session.id === currentValue) ? currentValue : lead?.sessionId || sessions[0].id;
+    const preferred = state.leadSelectionTouched ? currentValue : lead?.sessionId || currentValue;
+    const desired = sessions.some((session) => session.id === preferred) ? preferred : lead?.sessionId || sessions[0].id;
     select.value = desired;
+    renderLeadSessionsStatus();
   };
   var renderLead = (status) => {
     const lead = status?.lead ?? { sessionId: null, title: null, setAt: null, paused: false };
@@ -2239,15 +2275,20 @@ ${GUEST_UI_LOOK_CSS}`;
   var loadSessions = async () => {
     if (state.sessionsLoading || document.hidden) return;
     state.sessionsLoading = true;
+    renderLeadSessionsStatus();
     try {
       const result = await request("GET", "/sessions");
       if (result.status === 200 && result.body.ok !== false) {
         state.sessions = Array.isArray(result.body.sessions) ? result.body.sessions : [];
-        renderLeadSessions();
+        state.sessionsError = null;
+      } else {
+        state.sessionsError = { message: result.body.error || `HTTP ${result.status}` };
       }
-    } catch {
+    } catch (error) {
+      state.sessionsError = error;
     } finally {
       state.sessionsLoading = false;
+      renderLeadSessions();
     }
   };
   var setLead = async () => {
@@ -2390,8 +2431,13 @@ ${GUEST_UI_LOOK_CSS}`;
         renderStatus(state.status);
       }
     } catch (error) {
-      state.error = error;
-      renderStatus(state.status);
+      if (isTransientHostError(error) && state.status) {
+        state.error = null;
+        renderStatus(state.status);
+      } else {
+        state.error = error;
+        renderStatus(state.status);
+      }
     } finally {
       state.loading = false;
       state.lastLoadedAt = Date.now();
@@ -2484,6 +2530,10 @@ ${GUEST_UI_LOOK_CSS}`;
     $("notify-mode").addEventListener("change", () => void changeNotifyMode());
     $("lead-set-button").addEventListener("click", () => void setLead());
     $("lead-clear-button").addEventListener("click", () => void clearLead());
+    $("lead-retry-button").addEventListener("click", () => void loadSessions());
+    $("lead-session").addEventListener("change", () => {
+      state.leadSelectionTouched = true;
+    });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
         void loadStatus();

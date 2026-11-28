@@ -11,7 +11,7 @@ policy.
 
 Status: v1.4.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 190 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 192 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -155,7 +155,11 @@ the panel shows which chat that is.
 **Telegram lead.** The panel card lists sessions from the service's `/sessions` view (the
 approved OpenCode read plus the event registry) and binds the chosen one with **Use as
 Telegram lead**. The service checks that the session exists and is top-level before saving
-`leadSessionId`, its title and `setAt` in state. While a lead is set:
+`leadSessionId`, its title and `setAt` in state. The active lead is preselected in the picker.
+If the list load fails, including a transient host timeout, the card keeps the previous list
+and the lead selected, shows a small **Retry sessions** note, and never replaces the panel with
+a host-timeout banner; a transient `/status` timeout also keeps the last good snapshot while
+the 3-second poll retries. **Set** and **Clear lead** behave as before. While a lead is set:
 
 - only its `question-asked`, `permission-asked`, `turn-finished` and `turn-failed` events
   are delivered; other sessions increment `stats.ignored` and create no cards, refs,

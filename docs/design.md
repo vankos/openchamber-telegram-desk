@@ -79,7 +79,16 @@ Telegram Bot API  ◄──────────────┐
 ```
 
 The panel never sees the bot token. It calls the service through the host's
-`serviceRequest` proxy; the service returns only status metadata.
+`serviceRequest` proxy; the service returns only status metadata. The proxy body is a JSON
+string: an object body is refused before the service sees it and surfaces as a host timeout in
+the panel.
+
+The lead session picker loads `GET /sessions` from the service, not the host's workspace list.
+A failed or timed-out list stays local: the previous sessions and the active lead remain, the
+active lead stays selected until the user picks another row, and the card offers **Retry
+sessions**. A transient `HOST_TIMEOUT` / `HOST_UNAVAILABLE` on `/status` keeps the last good
+snapshot instead of replacing the panel with a red timeout banner; the 3-second poll retries.
+The 30-second session poll and the visibility-change reload recover the picker.
 
 ## 3. Data model
 
