@@ -10,7 +10,7 @@ const { createHostClient } = require('./lib/host');
 const { createOpenCodeClient } = require('./lib/opencode');
 const { createChamberControlClient } = require('./lib/cc');
 const { createChamberMenu } = require('./lib/menu');
-const { createTelegramClient } = require('./lib/telegram');
+const { createTelegramClient, DEFAULT_ALLOWED_UPDATES } = require('./lib/telegram');
 const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
 const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
@@ -19,6 +19,7 @@ const { createSessionEvents, validateSessionEvent } = require('./lib/session-eve
 const { probeLeadPresence } = require('./lib/lead-validation');
 const { createAnswerEngine } = require('./lib/answers');
 const { createCommands } = require('./lib/commands');
+const { createReactionHandler } = require('./lib/reactions');
 const { normalizeSettings } = require('./lib/settings');
 const { effectiveIds, choosePrimaryChat } = require('./lib/allowlist');
 const { parseCallback } = require('./lib/callback-data');
@@ -220,6 +221,15 @@ const createDeskService = ({
     clock,
   });
 
+  const reactions = createReactionHandler({
+    store,
+    host,
+    answerEngine,
+    commands,
+    logger: log,
+    clock,
+  });
+
   const authorize = (req) => {
     if (insecure) return true;
     const header = req.headers.authorization;
@@ -361,6 +371,7 @@ const createDeskService = ({
         lastPollAt,
         lastError,
         outbox: outbox.size,
+        allowedUpdates: DEFAULT_ALLOWED_UPDATES,
       },
       allowlist: {
         settings: settings.settingsAllowlist,
@@ -951,6 +962,10 @@ const createDeskService = ({
     }
     if (update.callback_query) {
       await handleCallbackUpdate(update.callback_query);
+      return;
+    }
+    if (update.message_reaction) {
+      await reactions.handleReactionUpdate(update.message_reaction);
     }
   };
 
@@ -1103,6 +1118,7 @@ const createDeskService = ({
     sessionEvents,
     answerEngine,
     commands,
+    reactions,
     menu,
     cc,
     crewNotices,

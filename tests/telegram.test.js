@@ -118,7 +118,7 @@ test('getUpdates sends offset, timeout and allowed updates', async () => {
   const body = JSON.parse(calls[0].options.body);
   assert.equal(body.offset, 12);
   assert.equal(body.timeout, 5);
-  assert.deepEqual(body.allowed_updates, ['message', 'callback_query']);
+  assert.deepEqual(body.allowed_updates, ['message', 'callback_query', 'message_reaction']);
 });
 
 test('answerCallbackQuery sends the query id and a short text', async () => {

@@ -11,7 +11,7 @@ policy.
 
 Status: v1.13.2. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 266 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 276 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -34,6 +34,13 @@ requested.
   Submit button. Text, number, boolean and multiselect fields are supported.
 - **Permission cards.** `Allow once` and `Deny` only. “Always allow” stays a click in
   OpenChamber on purpose.
+- **Emoji reactions.** A 👍, ✅, ❤️ or 👌 reaction on a permission card or on a question
+  with exactly one clear yes/no field answers it like the matching button; 👎 or ❌ says
+  no, and the card is edited to show the answer. Every other reaction (another emoji,
+  three or more options, unclear labels, a closed card, a menu or an ordinary bot message)
+  is forwarded once to the bound lead as a compact prompt. Removing a reaction and
+  duplicate updates are ignored; custom emoji are forwarded but never answer. Only the
+  primary chat and an allowlisted user are accepted.
 - **Turn notices.** Finished turns send the agent's full reply, formatted as a Telegram rich
   message when it fits (32k characters) or split across ordinary messages otherwise. Failed
   turns send a short error card. The bot adds no reply-hint footer; replying to a notice
@@ -486,6 +493,27 @@ Answers are idempotent by Telegram callback id. A request that was already answe
 OpenChamber produces a 404 from the host; the card is edited to “already settled” and the
 press does nothing else.
 
+## Emoji reactions
+
+`getUpdates` asks for `message_reaction` as well as `message` and `callback_query`. A
+reaction update carries the chat, message id, user and the old/new reaction arrays; the
+message text is not included, so the service resolves the target by
+`chatId + messageId` in persisted state:
+
+| Target | What a reaction can do |
+|---|---|
+| Permission card | 👍 ✅ ❤️ 👌 = `allow`, 👎 ❌ = `deny`; the card is edited like a button press |
+| Form with one visible field | A boolean field, or a single-choice field with exactly two options whose labels clearly mean yes and no (`да/нет`, `yes/no`, `ок/отмена`, `разрешить/запретить`, `подтвердить/отклонить`); answered through the normal form path, including auto-submit |
+| Menu, ordinary bot message, closed card, anything else | Nothing is answered; one compact prompt goes to the bound lead |
+
+Only additions are news: a removed reaction, a repeated old/new pair, or the same
+`chat + message + user + emoji` twice (kept in `state.reactions` for 7 days) is ignored.
+Reactions are accepted only in the primary chat from a user in the effective allowlist;
+bots and other chats are ignored. Unclear cases (three or more options, unknown labels,
+a closed form or permission, a stale card from another session) are never guessed: they are
+forwarded to the lead with the emoji and the card title, and the lead decides. Custom emoji
+are forwarded as `[custom emoji]` and never answer automatically.
+
 ## Security
 
 - The service binds to `127.0.0.1` only and requires
@@ -504,7 +532,9 @@ press does nothing else.
   caps.
 - Callback queries are deduplicated, updates and event IDs are deduplicated, and terminal
   refs (permission answer, submit, dismiss) are single-use in practice because the
-  underlying request closes.
+  underlying request closes. Reactions are deduplicated by chat, message, user and emoji;
+  a reaction must come from the primary chat and an allowlisted user, and only the exact
+  yes/no emoji on an open unambiguous card can answer.
 - The CC menu uses opaque refs with a 30-minute TTL. Action refs are marked started before
   the CC request and finished after it, so a repeated press cannot fire a terminal action
   twice. Destructive actions are behind a confirmation screen.
@@ -519,7 +549,8 @@ contains the Telegram offset, message→session/form routes, opaque callback ref
 and permissions, the paired IDs, notification preference, the Crew notice watermark
 (`crewNotices.cursor` and notified task ids), the lead binding
 (`leadSessionId`, title, `setAt`, and the pause left by a removed lead), menu refs and prompt
-bindings, recent event metadata and the outbox. It contains no token and no full transcript.
+bindings, the reaction dedupe keys, recent event metadata and the outbox. It contains no
+token and no full transcript.
 Menu refs and prompts are pruned when their TTL ends; an old button then answers “expired”.
 
 After a service or OpenChamber restart the offset resumes, existing buttons keep working,
@@ -556,10 +587,12 @@ to delete its data folder.
   `getUpdates` conflict backs off but only one process can poll. Use a dedicated bot with
   no webhook set; a webhook makes `getUpdates` fail with a 409.
 - **Group chats.** Allowing a group lets every member press its cards; the bot pairs only
-  private chats. Prefer private chats for questions and permissions.
+  private chats. Prefer private chats for questions and permissions. Reactions are stricter
+  than buttons: the reacting user must be in the allowlist as well as the primary chat.
 - **Images only.** Photos and image documents are sent as real image attachments; other
-  files, reactions and inline keyboards from the user are not forwarded. A non-image document
-  is ignored.
+  files and inline keyboards from the user are not forwarded. A non-image document is
+  ignored. Emoji reactions are handled as described above; a reaction on an unknown message
+  id is forwarded to the lead without guessing what it meant.
 - **The CC menu depends on Chamber Control.** The installed service must expose the
   endpoints named above. Missing endpoints hide their buttons; they never crash the menu.
   Inbox, queue, crew and pulse lists show the first few open items and point to Chamber
@@ -581,7 +614,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (266 tests)
+npm test          # node:test unit + smoke tests (276 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

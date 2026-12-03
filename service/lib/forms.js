@@ -137,7 +137,12 @@ const dropHiddenAnswers = (form) => {
 const applyChoice = (form, fieldKey, value) => {
   const field = findField(form, fieldKey);
   if (!field) return { ok: false, error: 'This field is no longer open.' };
-  const option = field.options.find((item) => item.value === value);
+  // A boolean field renders Yes/No buttons without a stored option list.
+  const option = field.type === 'boolean'
+    ? (value === 'true' || value === 'false'
+      ? { value, label: value === 'true' ? 'Yes' : 'No' }
+      : null)
+    : field.options.find((item) => item.value === value);
   if (!option) return { ok: false, error: 'Unknown option.' };
   if (field.type === 'multiselect') {
     const current = Array.isArray(form.answers[fieldKey]) ? [...form.answers[fieldKey]] : [];

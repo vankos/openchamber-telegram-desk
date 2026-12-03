@@ -22,6 +22,8 @@ class TelegramError extends Error {
   }
 }
 
+const DEFAULT_ALLOWED_UPDATES = ['message', 'callback_query', 'message_reaction'];
+
 const createTelegramClient = ({
   token = null,
   apiBase = process.env.TELEGRAM_DESK_API_BASE || 'https://api.telegram.org',
@@ -170,7 +172,7 @@ const createTelegramClient = ({
     async getMe() {
       return call('getMe');
     },
-    async getUpdates({ offset = 0, timeout = 30, allowedUpdates = ['message', 'callback_query'], signal = null } = {}) {
+    async getUpdates({ offset = 0, timeout = 30, allowedUpdates = DEFAULT_ALLOWED_UPDATES, signal = null } = {}) {
       const result = await call('getUpdates', {
         offset: Number.isFinite(offset) ? offset : 0,
         timeout,
@@ -379,4 +381,5 @@ const createTelegramClient = ({
 module.exports = {
   TelegramError,
   createTelegramClient,
+  DEFAULT_ALLOWED_UPDATES,
 };

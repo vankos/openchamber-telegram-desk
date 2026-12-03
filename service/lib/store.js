@@ -21,6 +21,7 @@ const defaultState = () => ({
   processedCallbacks: {},
   seenEvents: {},
   seenUpdates: {},
+  reactions: {},
   sessionRegistry: {},
   watchedSessions: {},
   lastSessionLists: {},
@@ -125,7 +126,7 @@ class Store {
     if (!Array.isArray(state.pairedIds)) state.pairedIds = [];
     state.pairedIds = state.pairedIds.filter((id) => Number.isSafeInteger(id) && id !== 0);
     if (!Number.isSafeInteger(state.primaryChatId) || state.primaryChatId === 0) state.primaryChatId = null;
-    for (const key of ['messages', 'refs', 'forms', 'permissions', 'processedCallbacks', 'seenEvents', 'seenUpdates',
+    for (const key of ['messages', 'refs', 'forms', 'permissions', 'processedCallbacks', 'seenEvents', 'seenUpdates', 'reactions',
       'sessionRegistry', 'watchedSessions', 'pairAttempts', 'lastDigestAt', 'lastSessionLists', 'menuRefs', 'menuPrompts']) {
       state[key] = mapValues(state[key]);
     }
@@ -218,6 +219,7 @@ class Store {
     pruneByAge(state.processedCallbacks, (v) => v?.at ?? 0, now - 3 * DAY, 2000);
     pruneByAge(state.seenEvents, (v) => v ?? 0, now - 7 * DAY, 2000);
     pruneByAge(state.seenUpdates, (v) => v ?? 0, now - DAY, 1000);
+    pruneByAge(state.reactions, (v) => v ?? 0, now - 7 * DAY, 2000);
     pruneByAge(state.messages, (v) => v?.at ?? 0, now - 14 * DAY);
     pruneByAge(state.refs, (v) => v?.at ?? 0, now - 14 * DAY);
     for (const [key, form] of Object.entries(state.forms)) {
@@ -283,6 +285,16 @@ class Store {
 
   markUpdateSeen(updateId) {
     this.state.seenUpdates[updateId] = this.clock();
+    this.touch();
+  }
+
+  reactionHandled(key) {
+    return Object.prototype.hasOwnProperty.call(this.state.reactions, key);
+  }
+
+  markReaction(key) {
+    if (!key) return;
+    this.state.reactions[key] = this.clock();
     this.touch();
   }
 

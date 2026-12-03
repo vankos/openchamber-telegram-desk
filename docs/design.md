@@ -130,6 +130,9 @@ The 30-second session poll and the visibility-change reload recover the picker.
   "processedCallbacks": { "callbackQueryId": { "at": 0, "outcome": "answered" } },
   "seenEvents": { "evt_…": 0 },
   "seenUpdates": { "123456": 0 },
+  "reactions": {                     // chatId:messageId:userId:emoji -> at; pruned after 7 days
+    "0:0:0:👍": 0
+  },
   "sessionRegistry": {
     "ses_…": { "title": "…", "parentId": null, "directory": "/repo", "status": "busy", "updatedAt": 0 }
   },
@@ -586,6 +589,35 @@ reply to any album item still reaches the lead. Files are not copied; the client
 validated path at send time. The scanner only looks at explicit embeds, never at the
 filesystem at large.
 
+### 4.13 Emoji reactions
+
+```
+message_reaction update
+        │
+        ├─ primary chat? + allowlisted human user? ── no ──▶ ignore
+        ├─ added = new_reaction − old_reaction
+        │    └─ empty (removal / no-op) ─────────────────▶ ignore
+        ├─ dedupe chat:message:user:emoji (state.reactions, 7 days)
+        ├─ target = permissions | forms | menuRefs/Prompts | messages by chat+message
+        ├─ exactly one added emoji and a yes/no decision?
+        │    ├─ permission open, belonging to the current lead
+        │    │    └─ answerPermission(allow|deny), edit the card
+        │    ├─ form with one visible field: boolean or 2 options with
+        │    │  exact yes/no labels
+        │    │    └─ chooseOption(...) → refresh or auto-submit, edit the card
+        │    └─ anything else ────────────────────────────▶ forward
+        └─ not answered ──▶ host.sessions.send(lead,
+                              "Пользователь отреагировал 👍 на <target>.")
+```
+
+`getUpdates` asks for `message`, `callback_query` and `message_reaction`. Only additions
+matter: a removal, an unchanged pair or a duplicate key is ignored. A reaction can answer
+only an open card that belongs to the current lead and only an exact yes/no emoji
+(👍 ✅ ❤️ 👌 / 👎 ❌). Closed cards, three-or-more-option questions, unknown labels,
+menus, ordinary messages and custom emoji are not guessed; they become one prompt to the
+lead. The forward uses the normal `sessions.send` path, never the outbox, so only the lead
+talks to the user. The dedupe table is capped and pruned with the other state maps.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -595,6 +627,9 @@ filesystem at large.
   the effective allowlist (settings + paired IDs). Unauthorized messages are ignored;
   unauthorized callbacks are acknowledged and dropped. A reply to a menu prompt re-checks
   the allowlist at reply time, so a chat unpaired after the prompt appeared cannot run it.
+  A reaction is stricter: it must come from the primary chat and the reacting user id must
+  be in the effective allowlist; bots, other chats and anonymous channel reactions are
+  ignored.
 - **Pairing.** Codes are 8 characters, 10-minute TTL, one use, private chats only, limited
   attempts per chat. A new pairing also sets the primary event chat if none exists.
 - **Token isolation.** The bot token lives only in the integration secret setting and
@@ -699,6 +734,12 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   an unauthorized chat is ignored and its forged callback is refused. A menu prompt reply
   after unpaired/allowlist removal makes no CC call and sends nothing; an allowed reply
   still works with a lead.
+- Reactions: `allowed_updates` includes `message_reaction`; an exact yes/no emoji allows or
+  denies an open permission and answers an unambiguous two-option or boolean form through
+  the normal answer path with the card edited; ambiguous options, unclear labels, a closed
+  card, a menu, an ordinary message and a custom emoji are forwarded to the lead; removals,
+  duplicate old/new pairs and duplicate dedupe keys are ignored; a reaction from another
+  chat, a bot or a user outside the allowlist does nothing.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

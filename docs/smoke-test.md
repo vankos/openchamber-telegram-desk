@@ -105,6 +105,19 @@ If the agent opens an answerable page:
 6. Answer the same request in OpenChamber first, then press the stale Telegram button.
    Expected: the card says the request was already settled; no second answer.
 
+### Emoji reactions
+
+1. Ask the agent for a question with exactly two options labelled Yes and No, then react
+   to its card with 👍. Expected: the card edits to “Answer sent to OpenChamber”, and the
+   session receives Yes.
+2. Trigger a permission request and react with 👎. Expected: the card edits to “Denied”
+   and the agent receives the refusal.
+3. React to the same two cards with 🔥 or react to a card with three options. Expected:
+   no automatic answer; the lead receives one compact prompt naming the emoji and the card.
+4. Add 👍 and then remove it, or repeat the same reaction. Expected: no second action and
+   no second prompt.
+5. React from another chat or from a non-allowlisted account. Expected: nothing happens.
+
 ### Session deletion
 
 1. Use a disposable session with an open question or permission card, then delete it in
