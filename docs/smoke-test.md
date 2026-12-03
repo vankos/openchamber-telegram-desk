@@ -94,6 +94,17 @@ If the agent opens an answerable page:
 2. Reply to the notice with a sentence; expected: the text reaches the session via
    `sessions.send`, which closes the page and continues the turn.
 
+### Reply context
+
+1. Reply to a normal finished-turn notice with “one more thing”. Expected: the session
+   receives `↪ В ответ на: <a one-line excerpt of that notice>` followed by a blank line and
+   `one more thing`; the bot answers “Sent to …”.
+2. Reply to a photo or an album item that has no text or caption. Expected: the session
+   receives `↪ В ответ на сообщение #<message id>`, a blank line, and the reply.
+3. Reply to an open question card. Expected: the form field is answered and no quote prefix
+   is sent as a separate message.
+4. Reply from a chat outside the allowlist. Expected: no host call and no reply.
+
 ## 3. Permission
 
 1. Trigger a tool that needs approval, for example ask the agent to run a harmless command

@@ -329,6 +329,11 @@ test('smoke: pairing and commands flow through real Telegram updates', async () 
         from: { id: 999, is_bot: false },
         chat: { id: 999, type: 'private' },
         text: '/status',
+        reply_to_message: {
+          message_id: 501,
+          from: { id: 1, is_bot: true, username: 'desk_bot' },
+          text: 'foreign reply target',
+        },
       },
     });
     assert.equal(unauthorized, undefined);
@@ -426,12 +431,58 @@ test('smoke: /new starts a session and routes its confirmation', async () => {
         reply_to_message: {
           message_id: 501,
           from: { id: 1, is_bot: true, username: 'desk_bot' },
+          text: 'The task was sent.',
         },
       },
     });
     const sent = h.hostCalls.find((call) => call[0] === 'send');
-    assert.deepEqual(sent, ['send', 'ses_new', 'one more thing']);
+    assert.deepEqual(sent, ['send', 'ses_new', '↪ В ответ на: The task was sent.\n\none more thing']);
     assert.equal(h.service.store.state.offset, 202);
+
+    await h.service.handleTelegramUpdate({
+      update_id: 202,
+      message: {
+        message_id: 12,
+        from: { id: 100, is_bot: false },
+        chat: { id: 100, type: 'private' },
+        text: 'what is this photo?',
+        reply_to_message: {
+          message_id: 501,
+          from: { id: 1, is_bot: true, username: 'desk_bot' },
+          photo: [{ file_id: 'photo-1', width: 10, height: 10 }],
+        },
+      },
+    });
+    const mediaReply = h.hostCalls.filter((call) => call[0] === 'send').at(-1);
+    assert.deepEqual(mediaReply, [
+      'send',
+      'ses_new',
+      '↪ В ответ на сообщение #501\n\nwhat is this photo?',
+    ]);
+    assert.equal(h.service.store.state.offset, 203);
+
+    await h.service.handleTelegramUpdate({
+      update_id: 203,
+      message: {
+        message_id: 13,
+        from: { id: 100, is_bot: false },
+        chat: { id: 100, type: 'private' },
+        text: 'and this?',
+        reply_to_message: {
+          message_id: 501,
+          from: { id: 1, is_bot: true, username: 'desk_bot' },
+          photo: [{ file_id: 'photo-2', width: 10, height: 10 }],
+          caption: 'Screenshot of the build',
+        },
+      },
+    });
+    const captionReply = h.hostCalls.filter((call) => call[0] === 'send').at(-1);
+    assert.deepEqual(captionReply, [
+      'send',
+      'ses_new',
+      '↪ В ответ на: Screenshot of the build\n\nand this?',
+    ]);
+    assert.equal(h.service.store.state.offset, 204);
   } finally {
     await h.service.stop();
   }

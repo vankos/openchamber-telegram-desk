@@ -248,10 +248,10 @@ Every session event is checked before any handler runs:
 
 The callback flow uses the same rule: a callback ref whose `sessionId` is not the lead is
 closed as stale and acknowledged without calling the host. A reply to any bot
-message is sent to the lead, except a reply to another session's question card, which is
-closed as stale. `/status` and `/sessions` are command-only work views (lead header, Crew
-work and other busy/waiting sessions); `/digest` uses the lead, and `/new` is refused with
-the lead title and a plain-message hint.
+message is sent to the lead with its quoted context, except a reply to another session's
+question card, which is closed as stale. `/status` and `/sessions` are command-only work
+views (lead header, Crew work and other busy/waiting sessions); `/digest` uses the lead, and
+`/new` is refused with the lead title and a plain-message hint.
 
 ### 4.1 Question
 
@@ -309,17 +309,25 @@ sequenceDiagram
   participant H as OpenChamber
 
   T->>S: message with reply_to_message
-  S->>S: look up chat:messageId
+  S->>S: read text/caption/from + look up chat:messageId
   alt target is an open form waiting for text
-    S->>S: validate and store field value
+    S->>S: validate and store field value (no quote prefix)
     S->>T: edit card (submit when complete)
   else target maps to a session
-    S->>H: sessions.send(sessionId, text)
+    S->>S: prefix quote or message id
+    S->>H: sessions.send(sessionId, "↪ В ответ на: …" + text)
     S->>T: "Sent to …"
   else no mapping
     S->>T: short help
   end
 ```
+
+A reply to a normal bot message carries the target's `text`, or `caption` for a media
+message, as one line capped at 200 characters:
+`↪ В ответ на: <quoted>\n\n<reply text>`. A photo, album or other target with no text
+falls back to `↪ В ответ на сообщение #<message_id>`. The quote is added only when the
+text is forwarded to a session/lead; an answer to an open form, permission card or menu
+prompt keeps its existing raw-text path and is never duplicated.
 
 ### 4.4 Restart
 
@@ -671,7 +679,7 @@ talks to the user. The dedupe table is capped and pruned with the other state ma
 | `/cc` | Inline Chamber Control menu; user-initiated, allowed with a lead, no session event cards |
 | Voice note | Local STT (status gate → ffmpeg → dictation WebSocket) → `sessions.send` to the lead; a clear reply on any failure |
 | `/help` | Command list |
-| Reply to a bot message | Answer an open form field, or send text to the mapped session; with a lead, text goes to the lead |
+| Reply to a bot message | Answer an open form field, or send text to the mapped session; with a lead, text goes to the lead. Ordinary replies carry a compact quote (`↪ В ответ на: …`, ≤200 chars) or the target message id when it has no text; form answers stay raw |
 
 `/new <task>` calls `sessions.start` with the task and the directory of the most recent
 top-level session: a service gets no context directory from the host, and `session.create`
@@ -734,6 +742,10 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   an unauthorized chat is ignored and its forged callback is refused. A menu prompt reply
   after unpaired/allowlist removal makes no CC call and sends nothing; an allowed reply
   still works with a lead.
+- Reply context: a reply to a normal bot message forwards `↪ В ответ на: <quote>` plus a
+  blank line and the reply; a media target without text forwards
+  `↪ В ответ на сообщение #<id>`; a reply to an open form answers the form with raw text and
+  no quote; unauthorized chats are ignored; quote text is capped at 200 characters.
 - Reactions: `allowed_updates` includes `message_reaction`; an exact yes/no emoji allows or
   denies an open permission and answers an unambiguous two-option or boolean form through
   the normal answer path with the card edited; ambiguous options, unclear labels, a closed

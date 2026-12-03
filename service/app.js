@@ -755,6 +755,15 @@ const createDeskService = ({
       || (botInfo.username && String(repliedFrom.username).toLowerCase() === botInfo.username.toLowerCase())
     );
     const replyTo = isOurBot ? message.reply_to_message.message_id : null;
+    const replied = replyTo ? message.reply_to_message : null;
+    const replyQuote = replied
+      ? {
+        messageId: replyTo,
+        text: typeof replied.text === 'string' && replied.text.trim()
+          ? replied.text
+          : typeof replied.caption === 'string' ? replied.caption : '',
+      }
+      : null;
     // A reply to a menu prompt is user input to the menu, never a session message.
     // The prompt table is keyed by chat, so re-check the allowlist here: a chat that
     // was paired when the prompt was created may have been removed since.
@@ -792,6 +801,7 @@ const createDeskService = ({
           isPrivate: message.chat.type === 'private',
           chatType: message.chat.type,
           replyToMessageId: replyTo,
+          replyQuote,
           botUsername: botInfo?.username ?? null,
         });
     if (!result) return;

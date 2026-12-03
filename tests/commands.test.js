@@ -223,16 +223,63 @@ test('/digest records the digest time and reports pending answers', async () => 
   assert.ok(h.store.lastDigest(100) > 0);
 });
 
-test('a reply to a session message is sent to that session', async () => {
+test('a reply to a session message is sent to that session with a quoted prefix', async () => {
   const h = await makeHarness();
   h.store.setPrimaryChat(100);
   h.store.addPairedId(100);
   h.store.recordMessage(100, 501, { sessionId: 'ses_2', sessionTitle: 'Build release', kind: 'finish' });
   const result = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: 'one more thing', isPrivate: true, chatType: 'private', replyToMessageId: 501,
+    chatId: 100,
+    userId: 100,
+    text: 'one more thing',
+    isPrivate: true,
+    chatType: 'private',
+    replyToMessageId: 501,
+    replyQuote: { messageId: 501, text: 'The build is green. Next?' },
   });
   assert.match(result.text, /Sent to/);
-  assert.deepEqual(h.hostCalls.find((call) => call[0] === 'send'), ['send', 'ses_2', 'one more thing']);
+  assert.deepEqual(
+    h.hostCalls.find((call) => call[0] === 'send'),
+    ['send', 'ses_2', '↪ В ответ на: The build is green. Next?\n\none more thing'],
+  );
+});
+
+test('a reply to a message without text quotes its message id', async () => {
+  const h = await makeHarness();
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.recordMessage(100, 501, { sessionId: 'ses_2', sessionTitle: 'Build release', kind: 'finish' });
+  await h.commands.handleMessage({
+    chatId: 100,
+    userId: 100,
+    text: 'what is this?',
+    isPrivate: true,
+    chatType: 'private',
+    replyToMessageId: 501,
+    replyQuote: { messageId: 501, text: '' },
+  });
+  assert.deepEqual(
+    h.hostCalls.find((call) => call[0] === 'send'),
+    ['send', 'ses_2', '↪ В ответ на сообщение #501\n\nwhat is this?'],
+  );
+});
+
+test('a quoted reply caps the quote at 200 characters', async () => {
+  const h = await makeHarness();
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.recordMessage(100, 501, { sessionId: 'ses_2', sessionTitle: 'Build release', kind: 'finish' });
+  await h.commands.handleMessage({
+    chatId: 100,
+    userId: 100,
+    text: 'continue',
+    isPrivate: true,
+    chatType: 'private',
+    replyToMessageId: 501,
+    replyQuote: { messageId: 501, text: 'x'.repeat(250) },
+  });
+  const sent = h.hostCalls.find((call) => call[0] === 'send');
+  assert.equal(sent[2], `↪ В ответ на: ${'x'.repeat(199)}…\n\ncontinue`);
 });
 
 test('a reply to an open form answers its text field', async () => {
@@ -251,7 +298,13 @@ test('a reply to an open form answers its text field', async () => {
   h.store.state.forms['ses_1:frm_1'] = form;
   h.store.recordMessage(100, 777, { sessionId: 'ses_1', sessionTitle: 'Fix parser', kind: 'form', formKey: 'ses_1:frm_1' });
   const result = await h.commands.handleMessage({
-    chatId: 100, userId: 100, text: 'some details', isPrivate: true, chatType: 'private', replyToMessageId: 777,
+    chatId: 100,
+    userId: 100,
+    text: 'some details',
+    isPrivate: true,
+    chatType: 'private',
+    replyToMessageId: 777,
+    replyQuote: { messageId: 777, text: 'Details question card' },
   });
   assert.match(result.text, /Answer sent|Saved/);
   const call = h.hostCalls.find((item) => item[0] === 'answerForm');

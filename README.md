@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.13.2. The design and the SDK constraints are in
+Status: v1.15.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 276 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 278 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -50,7 +50,10 @@ requested.
   `all`; switch to `active` to hear only from sessions that recently interacted with
   Telegram, or `off`.
 - **Reply routing.** Reply to any bot message and the text goes to the session it belongs
-  to. Replying to an open question card answers its text field instead.
+  to. Replying to an open question card answers its text field instead. For a normal bot
+  message the agent receives `↪ В ответ на: <quoted>` (one line, at most 200 characters),
+  a blank line, then the reply; a photo or other message without text uses
+  `↪ В ответ на сообщение #<id>`.
 - **Voice notes.** Send a voice note in an allowed chat; Telegram Desk downloads it, decodes
   it with ffmpeg and transcribes it with OpenChamber's **local** dictation using the model
   selected in **Settings → Voice** (Whisper, Parakeet, …), or with the GigaAM v3 sidecar
@@ -173,7 +176,7 @@ secret and do not sync or commit it.
 | `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, lead, pulse, ledger, find, away, policy) |
 | `/help` | The command list |
 | `/unpair` | Remove this chat from the paired list (settings allowlist can still allow it) |
-| Reply to a bot message | Send the text to that message's session, or answer an open form field; with a lead, text goes to the lead and other form cards are stale |
+| Reply to a bot message | Send the text to that message's session, or answer an open form field; with a lead, text goes to the lead and other form cards are stale. Ordinary replies carry `↪ В ответ на: <quote>` (≤200 chars) or `↪ В ответ на сообщение #id` when the target has no text |
 
 `/new <task>` starts a session in the project of the most recent top-level session and sends
 the task in the same call. OpenChamber 2.8 or newer is required. If no session or project is
@@ -614,7 +617,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (276 tests)
+npm test          # node:test unit + smoke tests (278 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

@@ -29,6 +29,7 @@ const {
   formatPhotoSent,
   formatInvalidCommand,
   formatError,
+  clip,
 } = require('./format');
 const { normalizePairCode } = require('./ids');
 const { safeError } = require('./log');
@@ -54,6 +55,24 @@ const parseCommand = (text) => {
   const [raw, ...rest] = value.split(/\s+/);
   const command = raw.toLowerCase().replace(/@[a-z0-9_]+$/i, '');
   return { command, args: rest, rest: value.slice(raw.length).trim() };
+};
+
+/**
+ * A compact quoted-reply prefix. The quoted text is kept on one line and
+ * capped at 200 characters; a media-only target falls back to its message id.
+ */
+const formatReplyContext = (replyQuote) => {
+  const text = typeof replyQuote?.text === 'string'
+    ? replyQuote.text.replace(/\s+/g, ' ').trim()
+    : '';
+  if (text) return `↪ В ответ на: ${clip(text, 200)}`;
+  const messageId = Number(replyQuote?.messageId);
+  return `↪ В ответ на сообщение #${Number.isSafeInteger(messageId) ? messageId : '?'}`;
+};
+
+const withReplyContext = (text, replyQuote) => {
+  if (!replyQuote) return text;
+  return `${formatReplyContext(replyQuote)}\n\n${String(text ?? '').trim()}`;
 };
 
 const START_ERRORS = {
@@ -273,7 +292,7 @@ const createCommands = ({
     return reply(formatPaired({ chatId, botUsername }));
   };
 
-  const handleReply = async ({ chatId, userId, replyToMessageId, text }) => {
+  const handleReply = async ({ chatId, userId, replyToMessageId, text, replyQuote = null }) => {
     const route = store.messageRoute(chatId, replyToMessageId);
     if (!route) return reply(formatNoTarget());
     const lead = leadSession();
@@ -302,7 +321,10 @@ const createCommands = ({
         }
       }
       try {
-        return await sendToSession({ id: lead.sessionId, title: lead.title }, text);
+        return await sendToSession(
+          { id: lead.sessionId, title: lead.title },
+          withReplyContext(text, replyQuote),
+        );
       } catch (error) {
         logger?.warn('Could not send a reply to the lead', { code: error?.code, status: error?.status });
         return reply(formatError(safeError(error).message ?? 'Could not reach OpenChamber.'));
@@ -328,7 +350,7 @@ const createCommands = ({
     if (!route.sessionId) return reply(formatNoTarget());
     const session = { id: route.sessionId, title: route.sessionTitle };
     try {
-      return await sendToSession(session, text);
+      return await sendToSession(session, withReplyContext(text, replyQuote));
     } catch (error) {
       logger?.warn('Could not send a reply to a session', { code: error?.code, status: error?.status });
       return reply(formatError(safeError(error).message ?? 'Could not reach OpenChamber.'));
@@ -491,6 +513,7 @@ const createCommands = ({
     isPrivate,
     chatType,
     replyToMessageId = null,
+    replyQuote = null,
     botUsername = null,
   }) => {
     const parsed = parseCommand(text);
@@ -518,7 +541,7 @@ const createCommands = ({
       });
     }
     if (replyToMessageId) {
-      return handleReply({ chatId, userId, replyToMessageId, text });
+      return handleReply({ chatId, userId, replyToMessageId, text, replyQuote });
     }
     // Plain text is a message to the bound lead: the user already chose the one
     // session that speaks for the whole workspace. Without a lead there is no
