@@ -284,6 +284,14 @@ If the agent opens an answerable page:
   session. Stop the local app prompt API (or use a temporary broken app URL) only if testing
   the error path; expected: “📷 Photo not sent”, no crash.
 - `/digest` — expected: busy/waiting/idle counts, pending answers and recent turns.
+- `/questions` — expected: opens the Questions screen directly, with the pending questions
+  and a count, or the empty state; Back returns to the main menu. No session event card is
+  created.
+- `/help` — expected: names `/questions — pending questions from the lead` and
+  `/cc — Chamber Control menu: now, questions, crew, pulse`.
+- Open the bot command list (the `/` menu). Expected: `/questions` is present with the
+  description “Pending questions from the lead”; `/cc` says “Chamber Control menu: now,
+  questions, crew, pulse”.
 - `/unpair` in a paired private chat — expected: removed from paired chats; if the settings
   allowlist still contains the ID, the response says it is still allowed.
 
@@ -294,47 +302,48 @@ work while the lead is set. Use only read-only navigation for the first pass; do
 Cancel, Remove or Stop unless you intend to change something.
 
 1. Send `/cc`. Expected: one message titled **Chamber Control**, with a CC summary line and
-   buttons for Now, Queue, Crew, Lead, Pulse, Ledger, Find, Away, Policy, Refresh and Close.
+   exactly these button rows: **Now · Questions**, **Crew · Pulse**, **Lead**, and
+   **Refresh · Close**. There must be no Queue, Away, Policy, Ledger or Find button.
 2. Press **Now**. Expected: the same message edits to open questions/permissions (or
    “Nothing is waiting for you”), with Back, Refresh and Close.
 3. Open an open question. Expected: a page question offers **Answer with text** and
    **Open OpenChamber**; a one-choice form offers option buttons; a form with several fields
    says it must be completed in OpenChamber. Do not answer a real user question just to test.
-4. Press **Back**, then **Queue**. Expected: queue counters and tasks, with Pause/Resume.
-   If a task is waiting for approval, open it; **Approve** is shown. Do not approve a real
-   risky task.
-5. Press **Back**, then **Crew**. Expected: workers with status, load and last report; each
+4. Press **Back**, then **Questions**. Expected: pending questions from the lead with a count,
+   or “No pending questions. Questions escalated by the lead session appear here.” Open one;
+   expected: the existing item view with the source session and the answer controls: simple
+   form options, page questions with **Answer with text**, **Snooze 15m**, Back and Refresh.
+   Answer only a harmless test question. Expected after an answer: the list returns with the
+   remaining count and “Answer sent.”
+5. Send `/questions`. Expected: the Questions screen opens directly (the same pending list or
+   empty state), without opening the main menu first.
+6. Press **Back**, then **Crew**. Expected: workers with status, load and last report; each
    live worker also has **Open** (opens that chat in OpenChamber), or **Copy id** when no app
    address is known. Open one; expected: Open, Copy id, Pause/Resume, Report, Remove. A
    deleted session has no Open/Copy button. Press **Remove** only to see the confirmation;
    then press **Keep it**. Expected: the worker and its session are unchanged.
-6. Press **Back**, then **Lead**. Expected: the selected lead (by default the user's main
+7. Press **Back**, then **Lead**. Expected: the selected lead (by default the user's main
    lead), with Suggestions, New since your last message and Now; Needs you when present.
    **Open lead** opens that chat (or **Copy id** without an app address); **Refresh** reloads;
    **Use: …** switches to another lead and back. Suggestions are text, not buttons. Do not
    change real lead data.
-7. Press **Back**, then **Pulse**. Expected: open alerts. Open one; expected: Stop, Retry,
+8. Press **Back**, then **Pulse**. Expected: open alerts. Open one; expected: Stop, Retry,
    Send, Snooze 15m, Resolve. Press **Stop** only to see the confirmation, then **Keep it**;
    no turn is stopped.
-8. Press **Back**, then **Ledger**. Expected: recent events, page 1/N, Next and Search.
-   Press **Search**, reply to the menu with a word; expected: the message edits to the
-   filtered ledger. Do not send a word that matches secrets.
-9. Press **Back**, then **Find**. Press **Search**, reply with a harmless word; expected:
-   grouped top results under **Sessions**, **Inbox**, **Tasks** and **Ledger**, with an empty
-   line for any group that has no match and a labelled unavailable source if one read fails.
-   Press **Back**.
-10. Press **Away**; expected: away state and counts. Do not press Go away unless you want
-    policy auto-answers held. Press **Policy**; expected: a read-only rule list.
-11. Press **Refresh** in a section; expected: the same section reloads. Press **Close**;
-    expected: the message becomes “Menu closed”.
-12. With a lead set, repeat step 1 and one section. Expected: the menu works and the lead
+9. Press **Refresh** in a section; expected: the same section reloads. Press **Close**;
+   expected: the message becomes “Menu closed”.
+10. With a lead set, repeat step 1 and one section. Expected: the menu works and the lead
     binding is unchanged; no session cards appear for menu actions.
-13. Inspect `state.json` and the service log. Expected: no CC runtime token; the menu state
+11. Inspect `state.json` and the service log. Expected: no CC runtime token; the menu state
     has opaque refs only. An old menu button after 30 minutes answers “expired”.
 
-If Chamber Control is absent or stopped: `/cc` must still open, show that it is unavailable,
-and its sections must show an error card with Retry, Back and Close; other commands must
-continue to work. No menu action may create or delete sessions.
+The legacy **Queue**, **Ledger**, **Find**, **Away** and **Policy** screens and handlers stay
+for compatibility, but they are direct-only: there is no main-menu button and no real-token
+smoke step uses them.
+
+If Chamber Control is absent or stopped: `/cc` and `/questions` must still open, show that it
+is unavailable, and the Questions screen must show an error card with Retry, Back and Close;
+other commands must continue to work. No menu action may create or delete sessions.
 
 ## 7. Authorization and isolation
 
@@ -375,8 +384,12 @@ continue to work. No menu action may create or delete sessions.
 - A permission card offers only Allow once / Deny, and the answer reaches OpenChamber.
 - `/status`, `/sessions` and `/digest` work from an allowed private chat; the first two
   show Crew and busy/waiting work with the lead as one header line.
-- `/cc` opens one message, every section is reachable, Back/Refresh/Close edit that message,
-  and the menu works with a lead without sending session-event cards.
+- `/cc` opens one message with Now, Questions, Crew, Pulse and Lead plus Refresh/Close; those
+  sections are reachable, Back/Refresh/Close edit that message, and the menu works with a lead
+  without sending session-event cards. `/questions` opens the Questions screen directly;
+  pending questions answer through its item view and the empty state is clear.
+- The legacy Queue, Ledger, Find, Away and Policy screens are direct-only and absent from the
+  main menu.
 - A CC menu action reaches the installed Chamber Control service; destructive actions stop
   at a confirmation screen; an absent/not-ready CC shows an error card and other commands
   keep working.
