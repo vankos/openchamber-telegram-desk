@@ -338,6 +338,106 @@ test('a failed lead send is retried on the next poll and only then marked', asyn
   }
 });
 
+test('a done task with notify wakes without QA and is marked notify-only in the prompt', async () => {
+  const h = await setup();
+  try {
+    await h.notices.poll();
+    h.advance(120_000);
+    h.setTasks([makeTask({
+      id: 'ctask_notify',
+      title: 'Notify-only completion',
+      notify: true,
+      review: { enabled: false, status: 'disabled' },
+      finishedAt: h.now() - 10_000,
+      startedAt: h.now() - 70_000,
+    })]);
+    const result = await h.notices.poll();
+    assert.equal(result.woke, 1);
+    assert.equal(result.tasks, 1);
+    assert.equal(h.sends.length, 1);
+    assert.match(h.sends[0].prompt, /id: ctask_notify/);
+    assert.match(h.sends[0].prompt, /Review: none \(notify\)/);
+    assert.doesNotMatch(h.sends[0].prompt, /Review: disabled/);
+    assert.equal((await h.notices.poll()).woke, 0, 'the notify task is marked after the wake');
+  } finally {
+    await cleanup(h);
+  }
+});
+
+test('a done task without notify and without QA still does not wake', async () => {
+  const h = await setup();
+  try {
+    await h.notices.poll();
+    h.advance(120_000);
+    h.setTasks([makeTask({
+      id: 'ctask_no_notify',
+      title: 'Ordinary no-review completion',
+      review: { enabled: false, status: 'disabled' },
+      finishedAt: h.now() - 10_000,
+      startedAt: h.now() - 70_000,
+    })]);
+    assert.equal((await h.notices.poll()).woke, 0);
+    assert.equal(h.sends.length, 0);
+  } finally {
+    await cleanup(h);
+  }
+});
+
+test('a rejected review with notify is not a done wake', async () => {
+  const h = await setup();
+  try {
+    await h.notices.poll();
+    h.advance(120_000);
+    h.setTasks([makeTask({
+      id: 'ctask_notify_rejected',
+      title: 'Rejected with notify',
+      notify: true,
+      review: { enabled: true, status: 'rejected', verdict: 'reject', round: 1 },
+      finishedAt: h.now() - 10_000,
+      startedAt: h.now() - 70_000,
+    })]);
+    assert.equal((await h.notices.poll()).woke, 0);
+    assert.equal(h.sends.length, 0);
+  } finally {
+    await cleanup(h);
+  }
+});
+
+test('notify and accepted completions share one batch and the watermark', async () => {
+  const h = await setup();
+  try {
+    await h.notices.poll();
+    h.advance(120_000);
+    h.setTasks([
+      makeTask({
+        id: 'ctask_batch_accept',
+        title: 'Accepted completion',
+        finishedAt: h.now() - 20_000,
+        startedAt: h.now() - 80_000,
+      }),
+      makeTask({
+        id: 'ctask_batch_notify',
+        title: 'Notify completion',
+        notify: true,
+        review: { enabled: false, status: 'disabled' },
+        finishedAt: h.now() - 10_000,
+        startedAt: h.now() - 70_000,
+      }),
+    ]);
+    const result = await h.notices.poll();
+    assert.equal(result.woke, 1);
+    assert.equal(result.tasks, 2);
+    assert.equal(h.sends.length, 1, 'one batched prompt');
+    assert.match(h.sends[0].prompt, /id: ctask_batch_accept/);
+    assert.match(h.sends[0].prompt, /id: ctask_batch_notify/);
+    assert.match(h.sends[0].prompt, /Review: accepted/);
+    assert.match(h.sends[0].prompt, /Review: none \(notify\)/);
+    assert.equal((await h.notices.poll()).woke, 0, 'the batch is not replayed');
+  } finally {
+    await cleanup(h);
+  }
+});
+
 test('the prompt stays bounded and clips a long summary', () => {
   const prompt = formatCrewWakePrompt([makeTask({
     report: { outcome: 'done', summary: 'x'.repeat(2000) },

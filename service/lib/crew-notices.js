@@ -36,14 +36,20 @@ const crewWorkersLine = (task) => {
 
 /**
  * Strict lead-facing completion policy. QA review tasks are internal steps and
- * never wake the lead. A done task must have passed QA (review.status accepted)
- * and a failed task must be the QA escalation; legacy done/failed tasks without
- * that review state, raw executor failures, --no-review and skipped reviews are
- * not lead-facing completions.
+ * never wake the lead. A done task must have passed QA (review.status accepted),
+ * or carry the explicit per-task notify flag (an opt-in that also covers
+ * --no-review); a failed task must be the QA escalation. A rejected review is
+ * never a done wake. Legacy done/failed tasks without that review state, raw
+ * executor failures and skipped reviews without notify are not lead-facing
+ * completions.
  */
 const wakeEligible = (task) => {
   if (!task || task.reviewOf) return false;
-  if (task.status === 'done') return task.review?.status === 'accepted';
+  if (task.status === 'done') {
+    if (task.review?.status === 'accepted') return true;
+    if (task.notify === true && task.review?.status !== 'rejected') return true;
+    return false;
+  }
   if (task.status === 'failed') return task.review?.status === 'escalated';
   return false;
 };
@@ -84,12 +90,18 @@ const formatCrewWakePrompt = (tasks = [], { now = Date.now() } = {}) => {
     const duration = durationOf(task);
     const reviewFindings = review?.status === 'escalated' ? clip(review.findings, SUMMARY_MAX) : '';
     const summary = clip(reviewFindings || task.report?.summary || (failed ? task.error : '') || '', SUMMARY_MAX);
+    const notifyNoReview = task.notify === true && review?.status !== 'accepted'
+      && (!review || review.enabled === false || review.status === 'disabled' || review.status === 'skipped');
     lines.push(
       `${index + 1}. ${clip(task.title || task.goal || task.id || 'Crew task', 160)}`,
       `id: ${task.id || 'unknown'}`,
       crewWorkersLine(task),
       `Outcome: ${outcome}${duration ? ` · ${duration}` : ''}`,
-      ...(review && review.status ? [`Review: ${review.status}${review.verdict ? ` · ${review.verdict}` : ''}${review.round ? ` · round ${review.round}` : ''}`] : []),
+      ...(notifyNoReview
+        ? ['Review: none (notify)']
+        : review && review.status
+          ? [`Review: ${review.status}${review.verdict ? ` · ${review.verdict}` : ''}${review.round ? ` · round ${review.round}` : ''}`]
+          : []),
       ...(summary ? [`Summary: ${summary}`] : []),
       ...(reviewFindings && summary !== reviewFindings ? [`QA findings: ${reviewFindings}`] : []),
       '',
