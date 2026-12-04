@@ -1,6 +1,6 @@
 {
   "name": "openchamber-telegram-desk",
-  "version": "1.15.1",
+  "version": "1.15.2",
   "private": true,
   "description": "Two-way Telegram bridge for OpenChamber sessions: questions, permissions, commands and reply routing.",
   "license": "MIT",
@@ -68,7 +68,7 @@
   },
   "scripts": {
     "build": "npm run build:panel",
-    "build:panel": "esbuild panel/src/main.mjs --bundle --format=iife --platform=browser --target=es2020 --outfile=panel/main.js",
+    "build:panel": "esbuild panel/src/main.mjs --bundle --format=iife --platform=browser --target=es2020 --outfile=panel/main.js && node scripts/normalize-panel.mjs",
     "test": "node --test",
     "test:smoke": "node --test tests/smoke.test.js",
     "check": "node scripts/check-package.mjs",

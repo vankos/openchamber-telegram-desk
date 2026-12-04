@@ -496,7 +496,8 @@ const formatHelp = () => {
     '/sessions — work view with session IDs and queued crew tasks',
     '/new &lt;task&gt; — start a new session with a task',
     '/digest — summary since the last digest',
-    '/cc — Chamber Control menu: inbox, queue, crew, pulse, lead',
+    '/questions — pending questions from the lead',
+    '/cc — Chamber Control menu: now, questions, crew, pulse',
     '/help — this list',
     '',
     '<i>Send a plain message to the Telegram lead, or reply to any bot message.</i>',
@@ -526,7 +527,7 @@ const formatPaired = ({ chatId, botUsername }) => {
     'This chat can now receive questions, permission requests and turn notifications.',
     `Chat ID: ${code(chatId)}`,
     '',
-    '/status · /sessions · /new · /digest · /cc · /help',
+    '/status · /sessions · /new · /digest · /questions · /cc · /help',
   ].join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };
@@ -536,7 +537,7 @@ const formatAlreadyPaired = ({ botUsername }) => {
     '✅ This chat is already paired.',
     botUsername ? `<i>Bot: @${escapeHtml(botUsername)}</i>` : '',
     '',
-    '/status · /sessions · /new · /digest · /cc · /help',
+    '/status · /sessions · /new · /digest · /questions · /cc · /help',
   ].filter(Boolean).join('\n');
   return { text: clipHtmlSafe(html), plain: htmlToPlain(html) };
 };

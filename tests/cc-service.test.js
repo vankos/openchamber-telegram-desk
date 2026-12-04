@@ -37,7 +37,7 @@ const makeCc = () => {
       return {
         ok: true,
         version: '0.1.0',
-        inbox: { open: 1 },
+        inbox: { open: 1, questions: 0 },
         queue: { paused: false, active: 0, queued: 0, waitingApproval: 0 },
         crew: { workers: 0 },
         pulse: { open: 0 },
@@ -189,14 +189,14 @@ const replyUpdate = (id, text, { chatId = 100, userId = 100, messageId = 501 } =
 });
 
 const openFindPrompt = async (h) => {
-  await h.service.handleTelegramUpdate(messageUpdate(1, '/cc'));
+  const opened = await h.service.menu.open({ chatId: 100, screen: { name: 'find' } });
+  assert.equal(opened.ok, true);
   assert.equal(h.sent.length, 1);
-  const find = h.sent[0].keyboard.flat().find((button) => button.text.includes('Find'));
-  await h.service.handleTelegramUpdate(callbackUpdate(2, find.callback_data, 100, 501));
-  const search = h.edits.at(-1).keyboard.flat().find((button) => button.text.includes('Search'));
-  await h.service.handleTelegramUpdate(callbackUpdate(3, search.callback_data, 100, 501));
+  const messageId = opened.messageId;
+  const search = h.sent[0].keyboard.flat().find((button) => button.text.includes('Search'));
+  await h.service.handleTelegramUpdate(callbackUpdate(2, search.callback_data, 100, messageId));
   assert.match(h.edits.at(-1).text, /Reply to this message/);
-  return 501;
+  return messageId;
 };
 
 test('/cc opens the menu for an allowlisted chat while a lead is set and sends no session events', async () => {
@@ -308,18 +308,26 @@ test('a Telegram photo uses the largest size, routes to the lead and is acknowle
   }
 });
 
-test('/cc is in the bot command list and the help text', async () => {
+test('/cc and /questions are in the bot command list and the help text', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-help-'));
   const h = await createHarness(dir);
   try {
     const list = h.commands.at(-1) ?? [];
-    assert.ok(list.some((item) => item.command === 'cc'));
+    assert.ok(list.some((item) => item.command === 'cc'
+      && item.description === 'Chamber Control menu: now, questions, crew, pulse'));
+    assert.ok(list.some((item) => item.command === 'questions'
+      && item.description === 'Pending questions from the lead'));
     assert.ok(!list.some((item) => item.command === 'send' || item.command === 'stop'));
     await h.service.handleTelegramUpdate(messageUpdate(1, '/help'));
-    assert.match(h.sent.at(-1).text, /\/cc/);
+    assert.match(h.sent.at(-1).text, /\/cc — Chamber Control menu: now, questions, crew, pulse/);
+    assert.match(h.sent.at(-1).text, /\/questions — pending questions from the lead/);
     assert.doesNotMatch(h.sent.at(-1).text, /\/send/);
     assert.doesNotMatch(h.sent.at(-1).text, /\/stop/);
     assert.match(h.sent.at(-1).text, /plain message/);
+
+    await h.service.handleTelegramUpdate(messageUpdate(2, '/questions'));
+    assert.match(h.sent.at(-1).text, /❓ <b>Questions<\/b>/);
+    assert.match(h.sent.at(-1).text, /No pending questions/);
   } finally {
     await h.service.stop();
     await fs.rm(dir, { recursive: true, force: true });
@@ -350,14 +358,14 @@ test('a non-allowlisted or unpaired chat cannot use a menu prompt reply to call 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-prompt-deny-'));
   const h = await createHarness(dir);
   try {
-    await openFindPrompt(h);
+    const promptId = await openFindPrompt(h);
     h.settingsState.allowlist = '';
     h.service.store.removePairedId(100);
     await h.service.refreshSettings({ force: true });
     const sentBefore = h.sent.length;
     const editsBefore = h.edits.length;
     const callsBefore = h.cc.calls.length;
-    await h.service.handleTelegramUpdate(replyUpdate(4, 'private query'));
+    await h.service.handleTelegramUpdate(replyUpdate(4, 'private query', { messageId: promptId }));
     assert.equal(h.sent.length, sentBefore);
     assert.equal(h.edits.length, editsBefore);
     assert.equal(h.cc.calls.length, callsBefore);
@@ -372,9 +380,9 @@ test('an allowlisted prompt reply still works while a lead is set', async () => 
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-cc-prompt-allow-'));
   const h = await createHarness(dir);
   try {
-    await openFindPrompt(h);
+    const promptId = await openFindPrompt(h);
     const sentBefore = h.sent.length;
-    await h.service.handleTelegramUpdate(replyUpdate(4, 'fix'));
+    await h.service.handleTelegramUpdate(replyUpdate(4, 'fix', { messageId: promptId }));
     assert.equal(h.sent.length, sentBefore);
     assert.match(h.edits.at(-1).text, /🧭 Sessions/);
     assert.match(h.edits.at(-1).text, /📥 Inbox/);
