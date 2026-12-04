@@ -170,7 +170,9 @@ If the agent opens an answerable page:
    participant), `Outcome: done · <duration>` and a summary clipped to 500 characters, and
    asks it to tell the user in its own words, read `crew report <taskId>` if needed and
    include proof photos only if useful. A failed task appears as `Outcome: failed` with its
-   error summary.
+   error summary. A task dispatched with `--no-review --notify` instead carries `Review:
+   none (notify)`; `--no-review` without `--notify` stays silent, and a rejected review with
+   `notify` must not wake as done.
 3. Finish two tasks before one poll. Expected: one batched prompt listing both, not two.
 4. Restart the Telegram Desk service (or trigger the next poll). Expected: no duplicate
    wake for the same task.

@@ -551,13 +551,16 @@ outcome and duration, and the report summary clipped to 500 characters. It tells
 read `crew report <taskId>` when needed, then tell the user in its own words what finished,
 and to include proof photos only if useful. Failed tasks are included with `Outcome:
 failed`. A Crew task in `review` is not `done`, so it stays out of the poll; QA review tasks
-(`reviewOf`) are skipped explicitly. The lead is woken only for a `done` task with
-`review.status === 'accepted'` or a `failed` task with `review.status === 'escalated'`;
-legacy done tasks without a review field, `--no-review`/`disabled`, skipped reviews and raw
-executor failures with `review.pending` are excluded. The accepted prompt shows `Review:
-accepted` and `Workers` with QA; an escalation carries `Review: escalated · reject` and the
-QA findings. There is no outbox call and no direct chat message: only the lead talks to the
-user, so the raw worker report never reaches Telegram. The send uses the same host
+(`reviewOf`) are skipped explicitly. The lead is woken for a `done` task with
+`review.status === 'accepted'`, a `done` task with `task.notify === true` and no rejected
+review (even when review is `disabled`, `skipped` or absent), or a `failed` task with
+`review.status === 'escalated'`; a rejected review is never a done wake. Legacy done tasks
+without a review field, `--no-review`/`disabled` or skipped reviews without `notify`, and
+raw executor failures with `review.pending` are excluded. The accepted prompt shows
+`Review: accepted` and `Workers` with QA; a notify-only task shows `Review: none (notify)`;
+an escalation carries `Review: escalated · reject` and the QA findings. There is no outbox
+call and no direct chat message: only the lead talks to the user, so the raw worker report
+never reaches Telegram. The send uses the same host
 `sessions.send` path as a plain Telegram message; a failure records `lastError` and leaves
 the tasks unmarked so the next poll retries. The watermark suppresses duplicates across an
 overlapping poll and a restart; a task finished after the last check is caught up once. A

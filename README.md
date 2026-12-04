@@ -9,9 +9,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
 policy.
 
-Status: v1.15.0. The design and the SDK constraints are in
+Status: v1.15.1. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 278 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 282 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -370,17 +370,24 @@ Review: accepted · accept · round 1
 Summary: <≤500 characters>
 ```
 
+A task that arrived through `--notify` without QA shows `Review: none (notify)` in place of
+the review line, so the lead knows the result did not pass through the gate.
+
 The prompt also tells the lead it may read `crew report <taskId>` for the full details and
 include proof photos only when useful. Failed tasks are listed with `Outcome: failed` and
 their error summary. One prompt covers the whole poll batch (up to 10 tasks); there is no
 continue-session footer and reply routing is unchanged.
 
-- **QA gate.** The lead wake is strict: only a `done` task whose
-  `review.status === 'accepted'`, or a `failed` task whose
-  `review.status === 'escalated'`, is lead-facing. A QA review task (`reviewOf`), a done
-  task with no review state (legacy), `--no-review` (`disabled`), a skipped review, and a
-  raw executor failure (`review.pending`) are all excluded. The accepted prompt carries
-  `Review: accepted` and `Workers` includes QA; the escalated prompt carries
+- **QA gate and notify opt-in.** The lead wake stays strict by default: a `done` task
+  with `review.status === 'accepted'`, or a `failed` task with
+  `review.status === 'escalated'`, is lead-facing. A `done` task with `task.notify === true`
+  is the explicit exception: it wakes even when review is `disabled`, `skipped` or absent
+  (for example `--no-review --notify`), but never when the review was `rejected`; a rejected
+  task stays on the escalation path and only a `failed` escalation wakes as failed. A QA
+  review task (`reviewOf`) is skipped, and a raw executor failure (`review.pending`), a
+  legacy done task without review state and a skipped/disabled review without `notify` stay
+  silent. The accepted prompt carries `Review: accepted` and `Workers` includes QA; a
+  notify-only task carries `Review: none (notify)`; the escalated prompt carries
   `Review: escalated · reject` and the QA findings, so the lead can report the rejection
   without reading the QA task.
 
@@ -617,7 +624,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (278 tests)
+npm test          # node:test unit + smoke tests (282 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
