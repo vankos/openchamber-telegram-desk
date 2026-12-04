@@ -15,7 +15,7 @@ const { createFormState } = require('../service/lib/forms');
 const { silentLogger } = require('../service/lib/log');
 const { VoiceError } = require('../service/lib/voice');
 
-const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = null } = {}) => {
+const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = null, menu = null } = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-commands-'));
   let now = 2_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -58,7 +58,7 @@ const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = nul
   });
   const answerEngine = createAnswerEngine({ store, host, telegram, logger: silentLogger, clock: () => now });
   const commands = createCommands({
-    store, host, opencode, sessionEvents, answerEngine, transcribeVoice, sendPhotos, cc, logger: silentLogger, getSettings: () => settings, clock: () => now,
+    store, host, opencode, sessionEvents, answerEngine, menu, transcribeVoice, sendPhotos, cc, logger: silentLogger, getSettings: () => settings, clock: () => now,
   });
   return { dir, store, settings, sent, hostCalls, host, opencode, outbox, sessionEvents, answerEngine, commands, advance: (ms) => { now += ms; } };
 };
@@ -208,6 +208,43 @@ test('/send and /stop are removed and never reach the host', async () => {
     assert.match(result.text, /plain message|OpenChamber|Chamber Control menu/);
   }
   assert.equal(h.hostCalls.filter((call) => call[0] === 'send' || call[0] === 'stop').length, 0);
+});
+
+test('/questions opens the Questions screen and /cc still opens the main menu', async () => {
+  const opened = [];
+  const menu = {
+    async open(payload) {
+      opened.push(payload);
+      return { ok: true };
+    },
+  };
+  const h = await makeHarness({ menu });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+
+  const questions = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/questions', isPrivate: true, chatType: 'private',
+  });
+  assert.deepEqual(questions, { quiet: true });
+  assert.deepEqual(opened, [{ chatId: 100, screen: { name: 'questions' } }]);
+
+  const cc = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/cc', isPrivate: true, chatType: 'private',
+  });
+  assert.deepEqual(cc, { quiet: true });
+  assert.deepEqual(opened.at(-1), { chatId: 100, screen: { name: 'main' } });
+});
+
+test('/help names /questions and the current Chamber Control sections', async () => {
+  const h = await makeHarness();
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  const help = await h.commands.handleMessage({
+    chatId: 100, userId: 100, text: '/help', isPrivate: true, chatType: 'private',
+  });
+  assert.match(help.text, /\/questions — pending questions from the lead/);
+  assert.match(help.text, /\/cc — Chamber Control menu: now, questions, crew, pulse/);
+  assert.doesNotMatch(help.text, /\/queue\b/);
 });
 
 test('/digest records the digest time and reports pending answers', async () => {

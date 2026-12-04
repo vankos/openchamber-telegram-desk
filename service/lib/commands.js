@@ -465,11 +465,15 @@ const createCommands = ({
       case '/send':
       case '/stop':
         return reply(formatRemovedCommand(command));
-      case '/cc': {
+      case '/cc':
+      case '/questions': {
         if (!menu || typeof menu.open !== 'function') {
           return reply(formatError('The Chamber Control menu is not available. Install and enable Chamber Control in OpenChamber.'));
         }
-        const opened = await menu.open({ chatId });
+        const opened = await menu.open({
+          chatId,
+          screen: command === '/questions' ? { name: 'questions' } : { name: 'main' },
+        });
         if (!opened.ok) return reply(formatError(opened.error ?? 'Could not open the Chamber Control menu.'));
         return { quiet: true };
       }

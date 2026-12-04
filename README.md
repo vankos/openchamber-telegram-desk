@@ -2,16 +2,15 @@
 
 Two-way Telegram control for OpenCode sessions. Questions and permission requests arrive as
 Telegram cards with buttons; the answer goes back to the session that asked. A small command
-surface covers `/new`, `/status`, `/sessions`, `/digest`, and replying to any bot message
+surface covers `/new`, `/status`, `/sessions`, `/digest`, `/questions`, and replying to any bot message
 sends the text to its session. Plain text goes to the bound lead, and a
 Telegram voice note is transcribed locally and sent to the lead the same way. Pick one
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
-**Chamber Control** menu for its inbox, queue, crew, watchdog, ledger, search, away mode and
-policy.
+**Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.15.1. The design and the SDK constraints are in
+Status: v1.15.2. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 282 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 287 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -100,9 +99,9 @@ requested.
   open question and permission cards close with a note, queued cards are dropped, and an
   old reply still resolves to that session so the host's “Session not found” answer is
   shown instead of sending the text elsewhere.
-- **Commands.** `/new`, `/status`, `/sessions`, `/digest`, `/cc`, `/help`.
-- **Chamber Control menu.** `/cc` opens one inline message with **Now**, **Queue**, **Crew**,
-  **Lead**, **Pulse**, **Ledger**, **Find**, **Away** and **Policy**. It edits that message for
+- **Commands.** `/new`, `/status`, `/sessions`, `/digest`, `/questions`, `/cc`, `/help`.
+- **Chamber Control menu.** `/cc` opens one inline message with **Now**, **Questions**,
+  **Crew**, **Pulse** and **Lead**; `/questions` opens the Questions screen directly. It edits that message for
   navigation, has Back / Refresh / Close, and calls the installed Chamber Control service
   through OpenChamber's local guest-service proxy (or that service's loopback runtime when
   the proxy is not available). It degrades to an error card when Chamber Control is absent,
@@ -173,7 +172,8 @@ secret and do not sync or commit it.
 | Voice note | Transcribe it with OpenChamber local dictation and send the transcript to the Telegram lead; clear fallbacks when local dictation or ffmpeg is unavailable |
 | Photo / image document | Store a bounded temp file and send it to the Telegram lead as an image attachment through the app prompt API, with its caption or a default; album items are noted and sent individually |
 | `/digest` | Counts, pending answers, and turns since the last digest in this chat |
-| `/cc` | Open the inline Chamber Control menu (inbox, queue, crew, lead, pulse, ledger, find, away, policy) |
+| `/cc` | Open the inline Chamber Control menu (Now, Questions, Crew, Pulse, Lead) |
+| `/questions` | Open the Questions screen: pending questions from the lead, with the existing answer view |
 | `/help` | The command list |
 | `/unpair` | Remove this chat from the paired list (settings allowlist can still allow it) |
 | Reply to a bot message | Send the text to that message's session, or answer an open form field; with a lead, text goes to the lead and other form cards are stale. Ordinary replies carry `↪ В ответ на: <quote>` (≤200 chars) or `↪ В ответ на сообщение #id` when the target has no text |
@@ -428,14 +428,13 @@ create session-event cards, and session-event delivery stays lead-only.
 | Section | What it shows | Buttons wired to Chamber Control |
 |---|---|---|
 | **Now** | Open questions and permissions | Permission **Allow once** / **Deny** (`POST /api/inbox/:id/answer`), simple form option answers (`values`), page questions as a real text reply (`{text}`), **Snooze 15m** (`/api/inbox/:id/snooze`) |
-| **Queue** | Queue counters and tasks | **Pause** / **Resume** (`/api/queue/pause`, `/resume`), **Approve** (`/api/tasks/:id/approve`), **Retry** (`/api/tasks/:id/retry`), **Cancel** with confirmation (`/api/tasks/:id/cancel`) |
+| **Questions** | Pending questions from the lead, with a count and the source session | The existing item view: simple form options (`values`), page questions as a text reply (`{text}`), **Snooze 15m**; an empty state when nothing is pending |
 | **Crew** | Workers, status, load and last report | **Open** opens the worker's chat at `<app>/?session=<id>` (`url` button) when the app address is known, with **Copy id** on the worker card for a phone or another machine; without an address the button is **Copy id** (`copy_text`). A deleted worker session gets no button. **Pause** / **Resume**, **Report**, **Remove** with confirmation (`DELETE /api/crew/workers/:id`). Remove is registry-only and never deletes a worker session; busy workers offer a second, explicit force-remove confirmation. |
 | **Lead** | The selected lead's header-menu digest: title, Suggestions, New since your last message, Now (Needs you when present) | **Open lead** (`<app>/?session=<id>` or **Copy id**), **Refresh**, and **Use: …** to switch the selected lead (`GET/POST /api/lead`). Suggestions are read-only. |
 | **Pulse** | Watchdog alerts | **Stop** with confirmation, **Retry**, **Send** (text prompt), **Snooze 15m**, **Resolve** (`/api/pulse/action`, `/resolve`, `/snooze`) |
-| **Ledger** | Recent ledger events, 8 per page with **Next** / **Previous** | Read-only; **Search** uses a reply prompt and `/api/ledger?q=` |
-| **Find** | Grouped top results across sessions, inbox, tasks and ledger | Read-only; **Search** uses a reply prompt. Sessions come from `/api/search`, inbox/tasks are filtered locally from `/api/inbox` and `/api/tasks`, and ledger uses `/api/ledger?q=`; a failed source is labelled while the others still render |
-| **Away** | Away state and open counts | **Go away** (`POST /api/away`), **Back** (`POST /api/away/back`) |
-| **Policy** | Rules list | Read-only, so the Telegram surface cannot change policy |
+
+The legacy **Queue**, **Ledger**, **Find**, **Away** and **Policy** screens and handlers remain
+loadable for compatibility, but they are not linked from the main menu.
 
 **Lead Desk.** The **Lead** section reads the digest from the installed Chamber Control service
 (`GET /api/lead`), which in turn reads `metadata.openchamber.lead.digest` from OpenChamber's
@@ -605,7 +604,7 @@ to delete its data folder.
   id is forwarded to the lead without guessing what it meant.
 - **The CC menu depends on Chamber Control.** The installed service must expose the
   endpoints named above. Missing endpoints hide their buttons; they never crash the menu.
-  Inbox, queue, crew and pulse lists show the first few open items and point to Chamber
+  Now, Questions, Crew and Pulse lists show the first few open items and point to Chamber
   Control for the rest (there are no list pagination endpoints). The ledger pages the newest
   100 events because CC has no cursor. Complex forms are read-only in Telegram; page
   questions answer through CC's real `{text}` path.
@@ -624,7 +623,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (282 tests)
+npm test          # node:test unit + smoke tests (287 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

@@ -211,7 +211,10 @@ const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
       return {
         ok: true,
         version: '0.1.0',
-        inbox: { open: state.items.filter((item) => item.status === 'open').length },
+        inbox: {
+          open: state.items.filter((item) => item.status === 'open').length,
+          questions: state.items.filter((item) => item.status === 'open' && item.kind === 'question').length,
+        },
         queue: state.queue,
         crew: { workers: state.workers.length, idle: 1, busy: 0, paused: 2 },
         pulse: { open: state.alerts.filter((alert) => alert.status === 'open').length },
@@ -416,11 +419,12 @@ const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
     assert.ok(ref, 'callback ref exists');
     return menu.handleCallback({ callbackQueryId: `cb-${answers.length}`, chatId: CHAT, messageId: MESSAGE, ref });
   };
-  const open = async () => {
-    const opened = await menu.open({ chatId: CHAT });
+  const open = async (screen = { name: 'main' }) => {
+    const opened = await menu.open({ chatId: CHAT, screen });
     assert.equal(opened.ok, true);
     return opened;
   };
+  const openScreen = async (screen) => open(screen);
   const pressScreen = async (name) => press(screenRef(name));
   const pressAction = async (name, params = null) => press(actionRef(name, params));
   return {
@@ -438,6 +442,7 @@ const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
     last,
     press,
     open,
+    openScreen,
     pressScreen,
     pressAction,
     advance: (ms) => { now += ms; },
@@ -446,16 +451,21 @@ const makeHarness = async ({ appUrl = null, overrides = {} } = {}) => {
 
 const findButton = (keyboard, text) => keyboard.flat().find((button) => button.text.includes(text));
 
-test('main menu renders every section, the CC summary and short callbacks', async () => {
+test('main menu renders the approved sections, the CC summary and short callbacks', async () => {
   const h = await makeHarness();
   await h.open();
   const payload = h.sent[0];
   assert.match(payload.text, /Chamber Control/);
   assert.match(payload.text, /CC v0\.1\.0/);
   assert.match(payload.text, /Now: <b>4<\/b> open/);
+  assert.match(payload.text, /Questions: <b>3<\/b> pending/);
   const labels = payload.keyboard.flat().map((button) => button.text);
-  for (const label of ['Now', 'Queue', 'Crew', 'Lead', 'Pulse', 'Ledger', 'Find', 'Away', 'Policy', 'Refresh', 'Close']) {
+  assert.equal(labels.length, 7);
+  for (const label of ['Now', 'Questions', 'Crew', 'Pulse', 'Lead', 'Refresh', 'Close']) {
     assert.ok(labels.some((value) => value.includes(label)), `missing ${label}`);
+  }
+  for (const removed of ['Queue', 'Away', 'Policy', 'Ledger', 'Find']) {
+    assert.ok(!labels.some((value) => value.includes(removed)), `removed section leaked: ${removed}`);
   }
   for (const button of payload.keyboard.flat()) {
     assert.ok(Buffer.byteLength(button.callback_data, 'utf8') <= 64);
@@ -463,19 +473,15 @@ test('main menu renders every section, the CC summary and short callbacks', asyn
   }
 });
 
-test('every section renders and Back returns to the main menu', async () => {
+test('every main section renders and the old screens still load directly', async () => {
   const h = await makeHarness();
   await h.open();
   const sections = [
     ['Now', '📥 <b>Now</b>'],
-    ['Queue', '🧵 <b>Queue</b>'],
+    ['Questions', '❓ <b>Questions</b>'],
     ['Crew', '👥 <b>Crew</b>'],
     ['Lead', '🎯 <b>Lead Desk</b>'],
     ['Pulse', '📡 <b>Pulse</b>'],
-    ['Ledger', '📜 <b>Ledger</b>'],
-    ['Find', '🔎 <b>Find</b>'],
-    ['Away', '🌙 <b>Away</b>'],
-    ['Policy', '🛡 <b>Policy</b>'],
   ];
   for (const [label, marker] of sections) {
     const button = findButton(h.sent[0].keyboard, label);
@@ -486,6 +492,68 @@ test('every section renders and Back returns to the main menu', async () => {
     await h.pressScreen('main');
     assert.match(h.last().text, /Chamber Control/);
   }
+
+  const hidden = [
+    [{ name: 'queue' }, '🧵 <b>Queue</b>'],
+    [{ name: 'task', id: 'task_wait' }, '🧵 <b>Task</b>'],
+    [{ name: 'ledger', page: 0, q: '' }, '📜 <b>Ledger</b>'],
+    [{ name: 'find' }, '🔎 <b>Find</b>'],
+    [{ name: 'away' }, '🌙 <b>Away</b>'],
+    [{ name: 'policy' }, '🛡 <b>Policy</b>'],
+  ];
+  for (const [screen, marker] of hidden) {
+    await h.openScreen(screen);
+    assert.match(h.sent.at(-1).text, new RegExp(marker.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+  }
+});
+
+test('Questions lists pending questions and answers through the existing item view', async () => {
+  const h = await makeHarness();
+  await h.open();
+  await h.press(parseCallback(findButton(h.sent[0].keyboard, 'Questions').callback_data).ref);
+  assert.match(h.last().text, /❓ <b>Questions<\/b>/);
+  assert.match(h.last().text, /3 pending questions/);
+  assert.match(h.last().text, /Pick a branch/);
+  assert.match(h.last().text, /Name it/);
+  assert.match(h.last().text, /Deploy/);
+  assert.doesNotMatch(h.last().text, /bash/);
+  assert.doesNotMatch(h.last().text, /Fix parser/);
+
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Pick a branch').callback_data).ref);
+  assert.match(h.last().text, /❓ <b>Question<\/b>/);
+  assert.match(h.last().text, /Pick a branch/);
+  await h.pressAction('inbox.answer', { id: 'inbox_simple', values: { branch: 'main' } });
+  assert.deepEqual(h.calls.find((call) => call[0] === 'answerInbox'), [
+    'answerInbox', 'inbox_simple', { values: { branch: 'main' } },
+  ]);
+  assert.match(h.last().text, /2 pending questions/);
+  assert.match(h.last().text, /Answer sent/);
+});
+
+test('a page question from Questions returns to the list after a text answer', async () => {
+  const h = await makeHarness();
+  await h.openScreen({ name: 'questions' });
+  await h.press(parseCallback(findButton(h.last().keyboard, 'Name it').callback_data).ref);
+  const answer = findButton(h.last().keyboard, 'Answer with text');
+  await h.press(parseCallback(answer.callback_data).ref);
+  assert.match(h.last().text, /Reply to this message/);
+  await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'Release 1' });
+  assert.deepEqual(h.calls.find((call) => call[0] === 'answerInbox'), [
+    'answerInbox', 'inbox_page', { text: 'Release 1' },
+  ]);
+  assert.match(h.last().text, /2 pending questions/);
+  assert.match(h.last().text, /Answer sent/);
+});
+
+test('Questions shows an empty state when no question is pending', async () => {
+  const h = await makeHarness();
+  h.state.items = h.state.items.map((item) => (
+    item.kind === 'question' ? { ...item, status: 'answered' } : item
+  ));
+  await h.openScreen({ name: 'questions' });
+  assert.match(h.last().text, /0 pending questions/);
+  assert.match(h.last().text, /No pending questions/);
+  assert.ok(findButton(h.last().keyboard, 'Refresh'));
 });
 
 test('permission Allow once answers exactly once and a second press is a no-op', async () => {
@@ -562,8 +630,7 @@ test('a complex form shows its text, has no fake answer buttons and offers Open 
 
 test('queue Pause and Resume call the CC queue controls', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('queue');
+  await h.openScreen({ name: 'queue' });
   await h.pressAction('queue.pause');
   assert.deepEqual(h.calls.find((call) => call[0] === 'queuePause'), ['queuePause', 'Paused from Telegram']);
   assert.match(h.last().text, /Queue paused/);
@@ -574,8 +641,7 @@ test('queue Pause and Resume call the CC queue controls', async () => {
 
 test('queue Approve and Retry call the task endpoints', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('queue');
+  await h.openScreen({ name: 'queue' });
   await h.press(parseCallback(findButton(h.last().keyboard, 'Risky deploy').callback_data).ref);
   await h.pressAction('task.approve', { id: 'task_wait' });
   assert.deepEqual(h.calls.find((call) => call[0] === 'approveTask'), ['approveTask', 'task_wait']);
@@ -586,8 +652,7 @@ test('queue Approve and Retry call the task endpoints', async () => {
 
 test('task Cancel needs its confirmation and never fires twice', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('queue');
+  await h.openScreen({ name: 'queue' });
   const task = findButton(h.last().keyboard, 'Fix login');
   await h.press(parseCallback(task.callback_data).ref);
   const cancelButton = findButton(h.last().keyboard, 'Cancel task');
@@ -753,8 +818,7 @@ test('pulse Stop is confirmed, Stop/Retry/Send/Snooze/Resolve map to real CC cal
 
 test('ledger shows a page, Next goes older and search uses the next reply', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('ledger');
+  await h.openScreen({ name: 'ledger' });
   assert.match(h.last().text, /Page 1\/2/);
   assert.match(h.last().text, /Ledger session 0/);
   assert.ok(!h.last().text.includes('Ledger session 11'));
@@ -770,8 +834,7 @@ test('ledger shows a page, Next goes older and search uses the next reply', asyn
 
 test('find renders grouped top results across sessions, inbox, tasks and the ledger', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('find');
+  await h.openScreen({ name: 'find' });
   const search = findButton(h.last().keyboard, 'Search');
   await h.press(parseCallback(search.callback_data).ref);
   assert.match(h.last().text, /Reply to this message/);
@@ -790,8 +853,7 @@ test('find renders grouped top results across sessions, inbox, tasks and the led
 
 test('find shows an empty state when all four sources have no matches', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('find');
+  await h.openScreen({ name: 'find' });
   await h.press(parseCallback(findButton(h.last().keyboard, 'Search').callback_data).ref);
   await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'zzz' });
   assert.match(h.last().text, /No matches across sessions, inbox, tasks or the ledger/);
@@ -808,8 +870,7 @@ test('find keeps the other groups when sessions and tasks fail', async () => {
       },
     },
   });
-  await h.open();
-  await h.pressScreen('find');
+  await h.openScreen({ name: 'find' });
   await h.press(parseCallback(findButton(h.last().keyboard, 'Search').callback_data).ref);
   await h.menu.handleText({ chatId: CHAT, messageId: MESSAGE, text: 'fix' });
   const text = h.last().text;
@@ -827,8 +888,7 @@ test('find keeps the other groups when sessions and tasks fail', async () => {
 
 test('away Go away and Back use the CC away endpoints', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('away');
+  await h.openScreen({ name: 'away' });
   await h.pressAction('away.go');
   assert.ok(h.calls.some((call) => call[0] === 'goAway'));
   assert.match(h.last().text, /Away mode: <b>on<\/b>/);
@@ -839,8 +899,7 @@ test('away Go away and Back use the CC away endpoints', async () => {
 
 test('policy is read-only and renders the rules', async () => {
   const h = await makeHarness();
-  await h.open();
-  await h.pressScreen('policy');
+  await h.openScreen({ name: 'policy' });
   assert.match(h.last().text, /Allow tests/);
   assert.match(h.last().text, /Deny push/);
   assert.ok(!h.last().keyboard.flat().some((button) => button.callback_data && h.store.getMenuRef(parseCallback(button.callback_data).ref)?.action));
@@ -879,7 +938,7 @@ test('CC not ready is shown as an error card, not a crash', async () => {
     },
   });
   await h.open();
-  await h.pressScreen('queue');
+  await h.openScreen({ name: 'queue' });
   assert.match(h.last().text, /Chamber Control is unavailable/);
   assert.match(h.last().text, /not ready/);
 });

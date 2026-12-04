@@ -15,8 +15,9 @@ settings or in a local environment variable for the small script.
 - `TELEGRAM_BOT_TOKEN` and `TELEGRAM_CHAT_ID` available locally for the connectivity script
   (optional but useful).
 - Optional for `/cc`: **Chamber Control** installed and approved on the same OpenChamber
-  server, with its service ready. The menu lists its Now, Queue, Crew, Pulse, Ledger, Find,
-  Away and Policy views. It is safe to open the read-only sections first.
+  server, with its service ready. The menu lists its Now, Questions, Crew, Pulse and Lead
+  views. It is safe to open the read-only sections first; `/questions` opens the pending
+  questions directly.
 
 Quick API check:
 

@@ -16,6 +16,7 @@ const { sanitizeField } = require('./forms');
 const MENU_TTL_MS = 30 * 60 * 1000;
 const PAGE_SIZE = 8;
 const NOW_LIMIT = 6;
+const QUESTIONS_LIMIT = 8;
 const QUEUE_LIMIT = 6;
 const CREW_LIMIT = 6;
 const PULSE_LIMIT = 6;
@@ -135,14 +136,11 @@ const renderMain = ({ status = null, error = null } = {}) => {
     lines.push('Install and enable Chamber Control in OpenChamber, then press Refresh.');
   } else if (status) {
     const inbox = status.inbox ?? {};
-    const queue = status.queue ?? {};
     const crew = status.crew ?? {};
     const pulse = status.pulse ?? {};
-    const away = status.away ?? {};
     lines.push(
-      `Now: <b>${number(inbox.open)}</b> open · Queue: <b>${number(queue.active)}</b> active, ${number(queue.waitingApproval)} waiting`,
-      `Crew: <b>${number(crew.workers)}</b> · Pulse: <b>${number(pulse.open)}</b> · Policy: <b>${number(status.policy)}</b>`,
-      `Away: <b>${away.away ? 'on' : 'off'}</b> · CC v${escapeHtml(oneLine(status.version) || '?')}`,
+      `Now: <b>${number(inbox.open)}</b> open · Questions: <b>${number(inbox.questions)}</b> pending`,
+      `Crew: <b>${number(crew.workers)}</b> · Pulse: <b>${number(pulse.open)}</b> · CC v${escapeHtml(oneLine(status.version) || '?')}`,
     );
   } else {
     lines.push('<i>Loading Chamber Control…</i>');
@@ -150,10 +148,9 @@ const renderMain = ({ status = null, error = null } = {}) => {
   return {
     ...result(lines),
     buttons: [
-      [nav('📥 Now', { name: 'now' }), nav('🧵 Queue', { name: 'queue' })],
+      [nav('📥 Now', { name: 'now' }), nav('❓ Questions', { name: 'questions' })],
       [nav('👥 Crew', { name: 'crew' }), nav('📡 Pulse', { name: 'pulse' })],
-      [nav('🎯 Lead', { name: 'lead' }), nav('📜 Ledger', { name: 'ledger', page: 0, q: '' }), nav('🔎 Find', { name: 'find' })],
-      [nav('🌙 Away', { name: 'away' }), nav('🛡 Policy', { name: 'policy' })],
+      [nav('🎯 Lead', { name: 'lead' })],
       [nav('🔄 Refresh', { name: 'main' }), ...closeRow()],
     ],
   };
@@ -185,12 +182,34 @@ const renderNow = ({ items = [], notice = null } = {}) => {
   return { ...result(lines), buttons: rows };
 };
 
-const renderItem = ({ item, appUrl = null, notice = null } = {}) => {
+const renderQuestions = ({ items = [], notice = null } = {}) => {
+  const open = items.filter((item) => item?.status === 'open' && item.kind === 'question');
+  const lines = [
+    '❓ <b>Questions</b>',
+    notice ? `<i>${escapeHtml(notice)}</i>` : null,
+    `${open.length} pending question${open.length === 1 ? '' : 's'}`,
+  ];
+  if (!open.length) lines.push('No pending questions. Questions escalated by the lead session appear here.');
+  for (const item of open.slice(0, QUESTIONS_LIMIT)) {
+    lines.push(`❓ <b>${escapeHtml(shortTitle(item.title || item.ask?.title || 'Question', 80))}</b>`);
+    if (item.sessionTitle) lines.push(`   <i>${escapeHtml(sessionTitle(item.sessionTitle, item.sessionId))}</i>`);
+  }
+  if (open.length > QUESTIONS_LIMIT) lines.push(`<i>${open.length - QUESTIONS_LIMIT} more in OpenChamber.</i>`);
+  const rows = open.slice(0, QUESTIONS_LIMIT).map((item) => [
+    nav(`❓ ${shortTitle(item.title || item.ask?.title || 'Question')}`, { name: 'question', id: item.id }),
+  ]);
+  rows.push(backRow({ name: 'main' }), closeRow());
+  return { ...result(lines), buttons: rows };
+};
+
+const renderItem = ({ item, appUrl = null, notice = null, back = { name: 'now' }, screen = null } = {}) => {
+  const detailScreen = screen ?? { name: 'item', id: item?.id };
   if (!item) {
     return renderError({
       title: 'Item not found',
       message: 'This item is no longer open or was handled elsewhere.',
-      retryScreen: { name: 'now' },
+      retryScreen: back,
+      back,
     });
   }
   const lines = [];
@@ -204,10 +223,10 @@ const renderItem = ({ item, appUrl = null, notice = null } = {}) => {
     if (item.resources?.length) lines.push(`Resources: ${escapeHtml(item.resources.slice(0, 5).join(', '))}`);
     if (item.message) lines.push(`<i>${escapeHtml(clip(item.message, 1200))}</i>`);
     rows.push([
-      action('✅ Allow once', 'inbox.answer', { id: item.id, decision: 'allow' }, { name: 'now' }),
-      action('⛔ Deny', 'inbox.answer', { id: item.id, decision: 'deny' }, { name: 'now' }),
+      action('✅ Allow once', 'inbox.answer', { id: item.id, decision: 'allow' }, back),
+      action('⛔ Deny', 'inbox.answer', { id: item.id, decision: 'deny' }, back),
     ]);
-    rows.push([action('💤 Snooze 15m', 'inbox.snooze', { id: item.id }, { name: 'now' })]);
+    rows.push([action('💤 Snooze 15m', 'inbox.snooze', { id: item.id }, back)]);
   } else {
     const ask = item.ask ?? {};
     const page = ask.kind === 'page' || item.formId === null;
@@ -239,7 +258,7 @@ const renderItem = ({ item, appUrl = null, notice = null } = {}) => {
             action(`✅ ${shortTitle(option.label, 48)}`, 'inbox.answer', {
               id: item.id,
               values: { [simple.field.key]: option.value },
-            }, { name: 'now' }),
+            }, back),
           ]);
         }
       } else {
@@ -248,14 +267,14 @@ const renderItem = ({ item, appUrl = null, notice = null } = {}) => {
     }
     if (page) {
       rows.push([
-        prompt('✍️ Answer with text', 'inbox.text', { name: 'now' }, { name: 'item', id: item.id }, { id: item.id }),
+        prompt('✍️ Answer with text', 'inbox.text', back, detailScreen, { id: item.id, returnTo: back }),
       ]);
     }
     if (appUrl) rows.push([url('↗ Open OpenChamber', appUrl)]);
-    else rows.push([nav('↗ Where to answer', { name: 'open', back: { name: 'item', id: item.id } })]);
-    rows.push([action('💤 Snooze 15m', 'inbox.snooze', { id: item.id }, { name: 'now' })]);
+    else rows.push([nav('↗ Where to answer', { name: 'open', back: detailScreen })]);
+    rows.push([action('💤 Snooze 15m', 'inbox.snooze', { id: item.id }, back)]);
   }
-  rows.push([nav('⬅ Back', { name: 'now' }), nav('🔄 Refresh', { name: 'item', id: item.id })], closeRow());
+  rows.push([nav('⬅ Back', back), nav('🔄 Refresh', detailScreen)], closeRow());
   return { ...result(lines), buttons: rows };
 };
 
@@ -930,10 +949,30 @@ const createChamberMenu = ({
       const data = await cc.inbox();
       return { render: renderNow({ items: data?.items ?? [], notice }), screen: { name: 'now' } };
     }
+    if (name === 'questions') {
+      const data = await cc.inbox({ all: true });
+      const items = (data?.items ?? []).filter((entry) => entry?.status === 'open' && entry.kind === 'question');
+      return { render: renderQuestions({ items, notice }), screen: { name: 'questions' } };
+    }
     if (name === 'item') {
       const data = await cc.inbox({ all: true });
       const item = (data?.items ?? []).find((entry) => entry.id === screen.id);
-      return { render: renderItem({ item, appUrl, notice }), screen: { name: 'item', id: screen.id } };
+      const detailScreen = { name: 'item', id: screen.id };
+      return {
+        render: renderItem({ item, appUrl, notice, back: { name: 'now' }, screen: detailScreen }),
+        screen: detailScreen,
+      };
+    }
+    if (name === 'question') {
+      const data = await cc.inbox({ all: true });
+      const item = (data?.items ?? []).find((entry) => (
+        entry.id === screen.id && entry.kind === 'question' && entry.status === 'open'
+      ));
+      const detailScreen = { name: 'question', id: screen.id };
+      return {
+        render: renderItem({ item, appUrl, notice, back: { name: 'questions' }, screen: detailScreen }),
+        screen: detailScreen,
+      };
     }
     if (name === 'queue') {
       const data = await cc.tasks();
@@ -1086,7 +1125,7 @@ const createChamberMenu = ({
     return editOrSend({ chatId, messageId, render: loaded.render, screen: loaded.screen });
   };
 
-  const runAction = async (pending, { chatId, messageId }) => {
+  const runAction = async (pending, { chatId, messageId, screen = { name: 'now' } }) => {
     const name = pending?.name;
     const params = pending?.params ?? {};
     if (name === 'inbox.answer') {
@@ -1095,7 +1134,7 @@ const createChamberMenu = ({
         ...(params.values ? { values: params.values } : {}),
       });
       return {
-        screen: { name: 'now' },
+        screen,
         notice: params.decision === 'allow'
           ? 'Allowed once. The agent continues.'
           : params.decision === 'deny'
@@ -1105,7 +1144,7 @@ const createChamberMenu = ({
     }
     if (name === 'inbox.snooze') {
       await cc.snoozeInbox(params.id, 15);
-      return { screen: { name: 'now' }, notice: 'Snoozed for 15 minutes.' };
+      return { screen, notice: 'Snoozed for 15 minutes.' };
     }
     if (name === 'inbox.text') {
       await cc.answerInbox(params.id, { text: params.text });
@@ -1215,7 +1254,7 @@ const createChamberMenu = ({
     await store.flush();
     let outcome;
     try {
-      outcome = await runAction(pending, { chatId, messageId });
+      outcome = await runAction(pending, { chatId, messageId, screen: entry.screen ?? { name: 'now' } });
     } catch (error) {
       store.updateMenuRef(ref, { status: 'done', finishedAt: clock(), outcome: 'error' });
       log.warn('Chamber Control menu action failed', { action: pending?.name, code: error?.code, status: error?.status });
@@ -1243,9 +1282,9 @@ const createChamberMenu = ({
     return { ok: true };
   };
 
-  const open = async ({ chatId }) => {
+  const open = async ({ chatId, screen = { name: 'main' } }) => {
     try {
-      const shown = await show({ name: 'main' }, { chatId });
+      const shown = await show(screen, { chatId });
       return { ok: true, messageId: shown.messageId };
     } catch (error) {
       log.warn('Could not open the Chamber Control menu', { code: error?.code });
@@ -1304,7 +1343,10 @@ const createChamberMenu = ({
       }
       if (entry.name === 'inbox.text') {
         await cc.answerInbox(entry.params?.id, { text: query });
-        await show({ name: 'now' }, { chatId, messageId, notice: 'Answer sent.' });
+        const returnTo = entry.params?.returnTo && typeof entry.params.returnTo === 'object'
+          ? entry.params.returnTo
+          : { name: 'now' };
+        await show(returnTo, { chatId, messageId, notice: 'Answer sent.' });
         return true;
       }
       if (entry.name === 'pulse.send') {
@@ -1356,6 +1398,7 @@ module.exports = {
   simpleQuestion,
   renderMain,
   renderNow,
+  renderQuestions,
   renderItem,
   renderQueue,
   renderTask,

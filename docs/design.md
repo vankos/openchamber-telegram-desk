@@ -366,6 +366,11 @@ menu engine ── GET /status through the app proxy (or CC loopback) ──► 
         └─ any failure: error card (Retry / Back / Close), no process crash
 ```
 
+The main menu is **Now · Questions · Crew · Pulse · Lead**; `/questions` opens the
+Questions screen directly. The legacy **Queue**, **Ledger**, **Find**, **Away** and
+**Policy** screens and handlers remain loadable for compatibility, but they are not linked
+from the main menu.
+
 The menu is user-initiated and therefore runs before the lead gate; it never creates a
 session event card and never changes `leadSessionId`. Menu callbacks carry only
 `td1:m:<ref>`; the screen, action parameters and absolute expiry live in `menuRefs`. The
@@ -679,7 +684,8 @@ talks to the user. The dedupe table is capped and pruned with the other state ma
 | `/sessions` | The same work view with numbered session IDs and up to three queued tasks per worker; lead stays one header line |
 | `/new <task>` | Start a session with `sessions.start` and send the task; refused when a lead is bound |
 | `/digest` | Counts, pending requests, and events since the last digest |
-| `/cc` | Inline Chamber Control menu; user-initiated, allowed with a lead, no session event cards |
+| `/questions` | Open the Questions screen: pending questions from the lead, the existing answer view and an empty state |
+| `/cc` | Inline Chamber Control menu (Now, Questions, Crew, Pulse, Lead); user-initiated, allowed with a lead, no session event cards |
 | Voice note | Local STT (status gate → ffmpeg → dictation WebSocket) → `sessions.send` to the lead; a clear reply on any failure |
 | `/help` | Command list |
 | Reply to a bot message | Answer an open form field, or send text to the mapped session; with a lead, text goes to the lead. Ordinary replies carry a compact quote (`↪ В ответ на: …`, ≤200 chars) or the target message id when it has no text; form answers stay raw |
@@ -732,16 +738,18 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
 - Chamber Control client: app-origin discovery order, string-body proxy envelope, loopback
   fallback from `runtime.json`, target error mapping, unavailable/not-ready probe, no runtime
   token in errors or logs.
-- Chamber Control menu (mocked CC client): main menu and every section render; every button
-  is a short opaque ref; permission allow once/deny; simple question option answer; page
-  question text answer; complex form read-only; queue pause/resume and approve/retry/cancel;
-  crew pause/resume/report/registry-only remove and force remove; pulse
-  stop/retry/send/snooze/resolve; ledger paging and search; find prompt with grouped
+- Chamber Control menu (mocked CC client): the Now/Questions/Crew/Pulse/Lead main menu and
+  the hidden legacy screens render; every button is a short opaque ref; Questions list,
+  detail answer, text answer and empty state; permission allow once/deny; simple question
+  option answer; page question text answer; complex form read-only; queue pause/resume and
+  approve/retry/cancel; crew pause/resume/report/registry-only remove and force remove;
+  pulse stop/retry/send/snooze/resolve; ledger paging and search; find prompt with grouped
   sessions/inbox/tasks/ledger results, empty state and a partial-source failure; away;
   policy read-only; TTL expiry; action ref idempotency; destructive confirmations;
   unavailable and not-ready cards; no CC token in state, messages or logs.
 - Menu + lead integration: `/cc` opens for an allowlisted chat while a lead is set and sends
-  no session events; menu callbacks do not change the lead; a non-lead event stays gated;
+  no session events; `/questions` opens the Questions screen; menu callbacks do not change
+  the lead; a non-lead event stays gated;
   an unauthorized chat is ignored and its forged callback is refused. A menu prompt reply
   after unpaired/allowlist removal makes no CC call and sends nothing; an allowed reply
   still works with a lead.

@@ -277,7 +277,8 @@ const createDeskService = ({
         { command: 'status', description: 'Work in progress: crew and busy sessions' },
         { command: 'sessions', description: 'Work view with session IDs' },
         { command: 'digest', description: 'Summary since the last digest' },
-        { command: 'cc', description: 'Chamber Control menu: inbox, queue, crew, pulse' },
+        { command: 'questions', description: 'Pending questions from the lead' },
+        { command: 'cc', description: 'Chamber Control menu: now, questions, crew, pulse' },
         { command: 'help', description: 'Commands and reply routing' },
       ]).catch((error) => log.debug('Could not set bot commands', { code: error?.code }));
       lastError = null;
