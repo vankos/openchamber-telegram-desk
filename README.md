@@ -8,9 +8,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
 **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.15.2. The design and the SDK constraints are in
+Status: v1.15.3. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 287 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 294 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -31,6 +31,11 @@ requested.
 - **Question cards.** A `question-asked` form becomes a message with option buttons. Single
   choice questions answer on the first press; multi-field forms collect answers and show a
   Submit button. Text, number, boolean and multiselect fields are supported.
+- **Answered in OpenChamber.** A question or permission card closes with the note
+  “Question answered or closed in OpenChamber.” when that session starts, finishes or fails
+  a turn, or on startup when `sessions.status` is not `waiting`. Startup keeps the cards on
+  `waiting`; a failed host call keeps them instead of guessing. Queued cards for the closed
+  form are dropped, and the Telegram message is edited to the dismissed state.
 - **Permission cards.** `Allow once` and `Deny` only. “Always allow” stays a click in
   OpenChamber on purpose.
 - **Emoji reactions.** A 👍, ✅, ❤️ or 👌 reaction on a permission card or on a question
@@ -623,7 +628,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (287 tests)
+npm test          # node:test unit + smoke tests (294 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

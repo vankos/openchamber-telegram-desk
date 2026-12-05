@@ -78,7 +78,8 @@ const permissionEvent = () => ({
   },
 });
 
-const createHarness = async (dataDir) => {
+const createHarness = async (dataDir, { status = 'idle' } = {}) => {
+  let hostStatus = status;
   const logs = [];
   const stream = { write: (line) => logs.push(line) };
   const logger = createLogger({ stream, clock: () => 1_000 });
@@ -110,7 +111,7 @@ const createHarness = async (dataDir) => {
       async start(...args) { hostCalls.push(['start', ...args]); return { sessionId: 'ses_new', directory: '/repo' }; },
       async send(...args) { hostCalls.push(['send', ...args]); return { sent: true }; },
       async stop(...args) { hostCalls.push(['stop', ...args]); return { stopped: true }; },
-      async status(...args) { hostCalls.push(['status', ...args]); return { status: 'idle' }; },
+      async status(...args) { hostCalls.push(['status', ...args]); return { status: hostStatus }; },
       async answerForm(...args) { hostCalls.push(['answerForm', ...args]); return { answered: true }; },
       async answerPermission(...args) { hostCalls.push(['answerPermission', ...args]); return { answered: true }; },
     },
@@ -143,7 +144,11 @@ const createHarness = async (dataDir) => {
   const { port } = await service.start();
   await service.refreshSettings({ force: true });
   await settle(20);
-  return { service, port, sent, edits, callbackAnswers, hostCalls, logs, telegram, host };
+  return {
+    service, port, sent, edits, callbackAnswers, hostCalls, logs, telegram, host,
+    setHostStatus: (value) => { hostStatus = value; },
+    getHostStatus: () => hostStatus,
+  };
 };
 
 const api = async (port, method, route, body = undefined, token = SERVICE_TOKEN) => {
@@ -263,8 +268,9 @@ test('smoke: health auth, question card, button answer, mapping and restart', as
 
     await h.service.stop();
 
-    // Restart against the same data directory.
-    const again = await createHarness(dir);
+    // Restart against the same data directory. An open question means the
+    // session is waiting, so startup reconciliation must keep its card.
+    const again = await createHarness(dir, { status: 'waiting' });
     try {
       assert.equal(again.service.store.state.offset, 4);
       assert.equal(again.service.store.messageRoute(100, 501).sessionId, 'ses_1');

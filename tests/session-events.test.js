@@ -64,9 +64,15 @@ const makeHarness = async ({ notifySetting = 'active', rich = false } = {}) => {
     };
   }
   const hostCalls = [];
+  let hostStatus = 'idle';
+  let hostStatusError = null;
   const host = {
     available: true,
     sessions: {
+      async status() {
+        if (hostStatusError) throw Object.assign(new Error(hostStatusError), { code: 'HOST_UNAVAILABLE' });
+        return { status: hostStatus };
+      },
       async answerForm(...args) { hostCalls.push(['answerForm', ...args]); return { answered: true }; },
       async answerPermission(...args) { hostCalls.push(['answerPermission', ...args]); return { answered: true }; },
     },
@@ -94,6 +100,8 @@ const makeHarness = async ({ notifySetting = 'active', rich = false } = {}) => {
     events,
     answers,
     telegram,
+    setHostStatus: (value) => { hostStatus = value; hostStatusError = null; },
+    failHostStatus: (message = 'host unavailable') => { hostStatusError = message; },
     advance: (ms) => { now += ms; },
     now: () => now,
   };
@@ -782,6 +790,184 @@ test('a missing embedded image stays as a text line and the turn still notifies'
     assert.doesNotMatch(h.sent[0].text, /!\[/);
   } finally {
     await fs.rm(dir, { recursive: true, force: true });
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
+const questionFormEvent = (sessionId = 'ses_1', formId = 'frm_close') => {
+  const request = baseEvent('question-asked', {
+    session: { id: sessionId, parentId: null },
+    question: { kind: 'form', id: formId },
+  });
+  request.content = {
+    type: 'question-asked',
+    sessionTitle: 'Lead session',
+    ask: {
+      kind: 'form',
+      id: formId,
+      title: 'Questions',
+      fields: [{
+        key: 'choice',
+        type: 'string',
+        title: 'Choice',
+        options: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }],
+      }],
+    },
+  };
+  return request;
+};
+
+const permissionRequestEvent = (sessionId = 'ses_1', requestId = 'perm_close') => {
+  const request = baseEvent('permission-asked', {
+    session: { id: sessionId, parentId: null },
+    permission: { requestId },
+  });
+  request.content = {
+    type: 'permission-asked',
+    sessionTitle: 'Lead session',
+    action: 'bash',
+    resources: ['git push'],
+    message: 'Push?',
+  };
+  return request;
+};
+
+const createOpenCards = async (h) => {
+  await h.events.handle(questionFormEvent());
+  await h.events.handle(permissionRequestEvent());
+  await settle();
+  await h.outbox.drain();
+  const form = h.store.state.forms['ses_1:frm_close'];
+  const permission = h.store.state.permissions.perm_close;
+  assert.ok(form?.messageId);
+  assert.ok(permission?.messageId);
+  return { form, permission };
+};
+
+test('turn-finished closes open form and permission cards even when notifications are off', async () => {
+  const h = await makeHarness({ notifySetting: 'off' });
+  try {
+    const { form, permission } = await createOpenCards(h);
+    const sentBefore = h.sent.length;
+    const request = baseEvent('turn-finished');
+    request.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'done', replyTruncated: false };
+    await h.events.handle(request);
+    await settle();
+
+    assert.equal(form.closed, true);
+    assert.equal(permission.closed, true);
+    assert.equal(h.events.pendingCounts().questions, 0);
+    assert.equal(h.events.pendingCounts().permissions, 0);
+    assert.equal(h.sent.length, sentBefore, 'off mode does not send the finish card');
+    assert.ok(h.edits.some((edit) => edit.messageId === form.messageId && /Question answered or closed in OpenChamber\./.test(edit.text)));
+    assert.ok(h.edits.some((edit) => edit.messageId === permission.messageId && /Question answered or closed in OpenChamber\./.test(edit.text)));
+    assert.equal(h.store.state.outbox.length, 0);
+  } finally {
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('turn-started closes a queued form card and removes it from the outbox', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  try {
+    await h.events.handle(questionFormEvent());
+    const form = h.store.state.forms['ses_1:frm_close'];
+    form.messageId = null;
+    form.chatId = null;
+    h.store.state.outbox.push({
+      id: 'queued_form',
+      chatId: 100,
+      formKey: 'ses_1:frm_close',
+      kind: 'form',
+      text: 'queued form',
+      plain: 'queued form',
+    });
+    const sentBefore = h.sent.length;
+    assert.equal(h.store.state.outbox.length, 1);
+
+    await h.events.handle(baseEvent('turn-started'));
+
+    assert.equal(form.closed, true);
+    assert.equal(h.sent.length, sentBefore, 'the queued form card never reaches Telegram');
+    assert.equal(h.store.state.outbox.length, 0);
+    assert.equal(h.events.pendingCounts().questions, 0);
+  } finally {
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('turn-failed closes open cards and still sends the allowed failure card', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  try {
+    const { form, permission } = await createOpenCards(h);
+    const sentBefore = h.sent.length;
+    const request = baseEvent('turn-failed');
+    request.content = { type: 'turn-failed', sessionTitle: 'Lead session', error: { message: 'boom' } };
+    await h.events.handle(request);
+    await settle();
+    await h.outbox.drain();
+
+    assert.equal(form.closed, true);
+    assert.equal(permission.closed, true);
+    assert.equal(h.events.pendingCounts().bySession.get('ses_1'), undefined);
+    assert.equal(h.sent.length, sentBefore + 1);
+    assert.match(h.sent.at(-1).text, /boom/);
+  } finally {
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('startup closes the live-shaped form card with messageId 592 when the host is idle', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  try {
+    const { form } = await createOpenCards(h);
+    form.messageId = 592;
+    h.store.recordMessage(100, 592, {
+      sessionId: form.sessionId,
+      sessionTitle: form.sessionTitle,
+      kind: 'form',
+      formKey: `${form.sessionId}:${form.formId}`,
+    });
+    h.setHostStatus('idle');
+    const result = await h.events.reconcileOpenCards();
+    assert.equal(result.closed, 2);
+    assert.equal(form.closed, true);
+    assert.equal(h.events.pendingCounts().questions, 0);
+    assert.equal(h.events.pendingCounts().permissions, 0);
+    assert.ok(h.edits.some((edit) => edit.messageId === 592 && /Question answered or closed in OpenChamber\./.test(edit.text)));
+  } finally {
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('startup keeps cards open when the host reports waiting', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  try {
+    const { form, permission } = await createOpenCards(h);
+    h.setHostStatus('waiting');
+    const result = await h.events.reconcileOpenCards();
+    assert.equal(result.closed, 0);
+    assert.equal(form.closed, false);
+    assert.equal(permission.closed, false);
+    assert.equal(h.events.pendingCounts().questions, 1);
+    assert.equal(h.events.pendingCounts().permissions, 1);
+  } finally {
+    await fs.rm(h.dir, { recursive: true, force: true });
+  }
+});
+
+test('startup keeps cards open when the host status call fails', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  try {
+    const { form, permission } = await createOpenCards(h);
+    h.failHostStatus();
+    const result = await h.events.reconcileOpenCards();
+    assert.equal(result.closed, 0);
+    assert.equal(form.closed, false);
+    assert.equal(permission.closed, false);
+    assert.equal(h.events.pendingCounts().questions, 1);
+    assert.equal(h.events.pendingCounts().permissions, 1);
+  } finally {
     await fs.rm(h.dir, { recursive: true, force: true });
   }
 });

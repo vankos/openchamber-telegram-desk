@@ -246,6 +246,14 @@ Every session event is checked before any handler runs:
 - no lead and `leadPaused` → every session event is ignored until a new lead is bound;
   `session-deleted` still runs its cleanup.
 
+A question blocks the turn, so any `turn-started`, `turn-finished` or `turn-failed` for the
+lead closes its open forms and permissions with
+`Question answered or closed in OpenChamber.` before notification policy can suppress the
+event; queued form cards are removed and the Telegram message is edited to the dismissed
+state. On startup, the service asks `sessions.status` once per session that still has an open
+card: `waiting` keeps the cards, `idle`/`busy` closes them, and a host error keeps them. This
+is the only answer signal available because OpenChamber does not emit `question-resolved`.
+
 The callback flow uses the same rule: a callback ref whose `sessionId` is not the lead is
 closed as stale and acknowledged without calling the host. A reply to any bot
 message is sent to the lead with its quoted context, except a reply to another session's

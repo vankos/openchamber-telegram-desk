@@ -281,7 +281,11 @@ const createSessionEvents = ({
     return { ok: true };
   };
 
-  const handleTurnFinished = (request) => {
+  const handleTurnFinished = async (request) => {
+    // A question blocks the turn, so any turn transition means its card was
+    // answered or closed in OpenChamber. Do this even when notification is
+    // suppressed.
+    await closeSessionCards(request.event.session.id, QUESTION_CLOSED_NOTE);
     store.touchSession(request.event.session.id, { status: 'idle' });
     const allowed = notifyAllowed(request);
     if (!allowed.ok) {
@@ -329,7 +333,8 @@ const createSessionEvents = ({
     enqueue(request, payload);
   };
 
-  const handleTurnFailed = (request) => {
+  const handleTurnFailed = async (request) => {
+    await closeSessionCards(request.event.session.id, QUESTION_CLOSED_NOTE);
     store.touchSession(request.event.session.id, { status: 'failed' });
     const allowed = notifyAllowed(request);
     if (!allowed.ok) {
@@ -356,6 +361,7 @@ const createSessionEvents = ({
   const SESSION_DELETED_NOTE = 'The session was deleted in OpenChamber.';
   const SESSION_ARCHIVED_NOTE = 'The session was archived in OpenChamber.';
   const NOT_LEAD_NOTE = 'This session is not the Telegram lead.';
+  const QUESTION_CLOSED_NOTE = 'Question answered or closed in OpenChamber.';
 
   const closeSessionCards = async (sessionId, note = SESSION_DELETED_NOTE) => {
     const closing = [];
@@ -368,6 +374,48 @@ const createSessionEvents = ({
     // The host waits 10 s for an event answer; edit the cards together rather than one
     // Telegram round-trip at a time. Each edit has its own 6 s timeout.
     await Promise.allSettled(closing);
+  };
+
+  // A host restart can drop the question-resolved signal. On startup ask the
+  // host once per session that still has an open card: only `waiting` keeps the
+  // cards; a confirmed idle/busy session means the question was answered or
+  // closed elsewhere. A failed host call is fail-safe and keeps the cards.
+  const reconcileOpenCards = async (note = QUESTION_CLOSED_NOTE) => {
+    if (!host?.available || typeof host.sessions?.status !== 'function') {
+      return { checked: 0, closed: 0, kept: 0 };
+    }
+    const sessionIds = new Set();
+    for (const form of Object.values(store.state.forms)) {
+      if (form?.sessionId && !form.closed) sessionIds.add(form.sessionId);
+    }
+    for (const permission of Object.values(store.state.permissions)) {
+      if (permission?.sessionId && !permission.closed) sessionIds.add(permission.sessionId);
+    }
+    const statuses = new Map();
+    await Promise.all([...sessionIds].map(async (sessionId) => {
+      try {
+        const result = await host.sessions.status(sessionId);
+        const status = typeof result === 'string' ? result : (result?.status ?? result?.type ?? null);
+        statuses.set(sessionId, status);
+      } catch (error) {
+        statuses.set(sessionId, null);
+        logger?.debug('Could not reconcile startup form cards', { sessionId, code: error?.code });
+      }
+    }));
+    let closed = 0;
+    let kept = 0;
+    for (const sessionId of sessionIds) {
+      const status = statuses.get(sessionId);
+      if (status !== 'idle' && status !== 'busy') {
+        kept += 1;
+        continue;
+      }
+      const open = Object.values(store.state.forms).filter((form) => form?.sessionId === sessionId && !form.closed).length
+        + Object.values(store.state.permissions).filter((permission) => permission?.sessionId === sessionId && !permission.closed).length;
+      await closeSessionCards(sessionId, note);
+      closed += open;
+    }
+    return { checked: sessionIds.size, closed, kept };
   };
 
   /**
@@ -541,10 +589,10 @@ const createSessionEvents = ({
           handlePermission(request);
           break;
         case 'turn-finished':
-          handleTurnFinished(request);
+          await handleTurnFinished(request);
           break;
         case 'turn-failed':
-          handleTurnFailed(request);
+          await handleTurnFailed(request);
           break;
         case 'session-deleted':
           await handleSessionDeleted(request);
@@ -553,6 +601,9 @@ const createSessionEvents = ({
           await handleSessionArchived(request);
           break;
         case 'turn-started':
+          await closeSessionCards(request.event.session.id, QUESTION_CLOSED_NOTE);
+          markDelivery(request, 'ignored');
+          break;
         case 'session-created':
           markDelivery(request, 'ignored');
           break;
@@ -589,6 +640,7 @@ const createSessionEvents = ({
   };
 
   const closeForm = async (form, note = 'Question closed in OpenChamber.') => {
+    if (form.closed) return;
     form.closed = true;
     form.updatedAt = clock();
     const key = `${form.sessionId}:${form.formId}`;
@@ -624,7 +676,9 @@ const createSessionEvents = ({
   };
 
   const closePermission = async (permission, note = 'Permission already settled.') => {
+    if (permission.closed) return;
     permission.closed = true;
+    store.state.outbox = (store.state.outbox ?? []).filter((item) => item.permissionRef !== permission.ref);
     if (permission.messageId && permission.chatId) {
       const text = `🔐 <b>Permission request</b>\n<i>${note}</i>`;
       try {
@@ -647,6 +701,7 @@ const createSessionEvents = ({
     handle,
     pendingCounts,
     enforceLead,
+    reconcileOpenCards,
     removeLeadSession,
     closeForm,
     closeFormsForSession,

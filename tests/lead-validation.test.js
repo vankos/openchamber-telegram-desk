@@ -430,3 +430,53 @@ test('a missing lead with no primary chat is cleared without a notice', async ()
     await h.service.stop();
   }
 });
+
+test('startup dismisses an open form and permission when the host is not waiting', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-startup-cards-'));
+  const formKey = 'ses_old:frm_old';
+  await seedState(dir, {
+    forms: {
+      [formKey]: {
+        sessionId: 'ses_old',
+        formId: 'frm_old',
+        title: 'Questions',
+        sessionTitle: 'Old lead',
+        chatId: CHAT_ID,
+        messageId: 592,
+        fields: [],
+        answers: {},
+        salt: 'salt-old',
+        closed: false,
+        createdAt: 900,
+        updatedAt: 900,
+      },
+    },
+    permissions: {
+      perm_old: {
+        ref: 'permref0001',
+        sessionId: 'ses_old',
+        requestId: 'perm_old',
+        action: 'bash',
+        chatId: CHAT_ID,
+        messageId: 593,
+        closed: false,
+        at: 900,
+      },
+    },
+  });
+  const h = await createHarness(dir, { sessionStatus: async () => ({ status: 'idle' }) });
+  try {
+    const status = h.service.getStatus();
+    assert.equal(status.pending.questions, 0);
+    assert.equal(status.pending.permissions, 0);
+    assert.equal(h.service.store.state.forms[formKey].closed, true);
+    assert.equal(h.service.store.state.permissions.perm_old.closed, true);
+    assert.ok(h.edits.some((edit) => edit.messageId === 592
+      && /Question answered or closed in OpenChamber\./.test(edit.text)));
+    assert.ok(h.edits.some((edit) => edit.messageId === 593
+      && /Question answered or closed in OpenChamber\./.test(edit.text)));
+  } finally {
+    await h.service.stop();
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

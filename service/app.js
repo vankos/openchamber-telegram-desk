@@ -1050,6 +1050,10 @@ const createDeskService = ({
     recomputePrimary();
     // State survives a restart with queued cards that may predate the binding.
     await sessionEvents.enforceLead();
+    // A question may have been answered in OpenChamber while TD was down; the
+    // host sends no question-resolved event, so close cards whose session is no
+    // longer waiting before the first menu/status read.
+    await sessionEvents.reconcileOpenCards();
     await store.flush();
 
     server = http.createServer((req, res) => {
