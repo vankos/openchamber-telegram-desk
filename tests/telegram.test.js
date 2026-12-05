@@ -208,6 +208,39 @@ test('downloadFile does not retry a 4xx', async () => {
   assert.deepEqual(delays, []);
 });
 
+test('downloadFile and getFile never retry BAD_PATH or NO_TOKEN', async () => {
+  const { client, calls } = makeClient(async () => {
+    throw new Error('must not fetch');
+  });
+  await assert.rejects(
+    () => client.downloadFile('../voice/file_1.oga'),
+    (error) => {
+      assert.equal(error.code, 'BAD_PATH');
+      return true;
+    },
+  );
+  assert.equal(calls.length, 0);
+
+  const noToken = makeClient(async () => {
+    throw new Error('must not fetch');
+  }, { token: null });
+  await assert.rejects(
+    () => noToken.client.downloadFile('voice/file_1.oga'),
+    (error) => {
+      assert.equal(error.code, 'NO_TOKEN');
+      return true;
+    },
+  );
+  await assert.rejects(
+    () => noToken.client.getFile('voice_1'),
+    (error) => {
+      assert.equal(error.code, 'NO_TOKEN');
+      return true;
+    },
+  );
+  assert.equal(noToken.calls.length, 0);
+});
+
 test('getFile retries a transient Telegram error and succeeds', async () => {
   const { client, calls, delays } = makeClient(async (url, options, count) => {
     if (count === 1) return jsonResponse({ ok: false, error_code: 500, description: 'Internal Server Error' }, 500);

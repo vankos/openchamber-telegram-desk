@@ -10,7 +10,7 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 
 Status: v1.15.4. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 303 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 304 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -634,7 +634,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (294 tests)
+npm test          # node:test unit + smoke tests (304 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
