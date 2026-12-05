@@ -83,7 +83,7 @@ Expected: the bot username printed, one message delivered, no token in the outpu
 1. Ask the agent for a question, then answer it in OpenChamber instead of Telegram.
 2. Expected: the Telegram card edits to `✖ … Question answered or closed in OpenChamber.`
    when that session starts/finishes/fails its next turn; `/status` `pending.questions` is 0.
-3. Leave an open question card, stop the service, answer in OpenChamber, and start 1.15.3.
+3. Leave an open question card, stop the service, answer in OpenChamber, and start 1.15.4.
    Expected: startup asks `sessions.status`, sees an idle session and dismisses the card the
    same way. If the session is `waiting`, the card stays open; if the host call fails, it also
    stays open rather than closing on a guess.
@@ -282,6 +282,12 @@ If the agent opens an answerable page:
   transcript in the lead, and the bot keeps working. Reinstall the model afterward.
 - On a machine without ffmpeg, a voice note — expected: “Voice notes need ffmpeg …”; no
   crash and no message to the lead.
+- Simulate a dropped Telegram file download (drop the network for a few seconds, or put a
+  failing proxy in front of `TELEGRAM_DESK_API_BASE`) and send a voice note — expected: the
+  download is retried with backoff and the transcript still arrives. If every attempt fails,
+  the reply is “Could not download the voice note from Telegram. Try again.” plus “You can
+  type the message instead.”, and the service log has `Voice note download failed` with
+  `code`, `status`, `transient` and a redacted description, never the bot token.
 - With a lead set, send a photo with the caption “Photo delivery test” — expected:
   “📷 Photo sent …” and the lead receives a real image attachment with the caption, not a
   path in text. Send a second photo without a caption — expected: the default “Photo from

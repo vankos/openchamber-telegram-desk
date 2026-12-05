@@ -3,7 +3,7 @@
 const { spawn } = require('node:child_process');
 
 const { discoverAppBases } = require('./cc');
-const { redactString } = require('./log');
+const { redactString, safeError } = require('./log');
 
 const PCM_FORMAT = 'audio/pcm;rate=16000;bits=16';
 const PCM_RATE = 16_000;
@@ -19,14 +19,40 @@ const MAX_SIDECAR_URL_CHARS = 300;
 const LAST_TRANSCRIPT_CHARS = 1_000;
 
 class VoiceError extends Error {
-  constructor(message, code = 'VOICE_FAILED') {
+  constructor(message, code = 'VOICE_FAILED', { cause = null } = {}) {
     super(redactString(message));
     this.name = 'VoiceError';
     this.code = code;
+    if (cause && typeof cause === 'object') this.cause = cause;
   }
 }
 
 const trim = (value) => String(value ?? '').trim();
+
+/**
+ * The safe part of a Telegram failure for logs and for the command layer: the
+ * original code/status/transient and a redacted description. The bot token is
+ * part of the download URL, so it must never reach an error or a log line.
+ */
+const voiceFailureCause = (error) => {
+  if (error?.cause && typeof error.cause === 'object' && !(error.cause instanceof Error)) {
+    const cause = error.cause;
+    return {
+      code: cause.code ?? null,
+      status: typeof cause.status === 'number' ? cause.status : null,
+      transient: cause.transient === true,
+      description: cause.description ? redactString(cause.description) : null,
+    };
+  }
+  const safe = safeError(error);
+  const numericCode = typeof error?.code === 'number' ? error.code : null;
+  return {
+    code: error?.code ?? safe.code ?? null,
+    status: typeof error?.status === 'number' ? error.status : numericCode,
+    transient: error?.transient === true,
+    description: safe.message ?? null,
+  };
+};
 
 /**
  * The sidecar URL is stored in the extension state (or comes from the env), so
@@ -550,8 +576,10 @@ const createVoiceTranscriber = ({
     let file;
     try {
       file = await telegram.getFile(fileId);
-    } catch {
-      throw new VoiceError('Could not read the voice note from Telegram.', 'VOICE_TELEGRAM_FAILED');
+    } catch (error) {
+      const cause = voiceFailureCause(error);
+      logger?.warn?.('Voice note getFile failed', cause);
+      throw new VoiceError('Could not read the voice note from Telegram. Try again.', 'VOICE_TELEGRAM_FAILED', { cause });
     }
     const filePath = trim(file?.file_path);
     if (!filePath) throw new VoiceError('Telegram returned no file path for the voice note.', 'VOICE_TELEGRAM_FAILED');
@@ -563,7 +591,9 @@ const createVoiceTranscriber = ({
       if (error?.code === 'TOO_LARGE') {
         throw new VoiceError('That voice note is too large to transcribe.', 'VOICE_TOO_LARGE');
       }
-      throw new VoiceError('Could not download the voice note from Telegram.', 'VOICE_TELEGRAM_FAILED');
+      const cause = voiceFailureCause(error);
+      logger?.warn?.('Voice note download failed', cause);
+      throw new VoiceError('Could not download the voice note from Telegram. Try again.', 'VOICE_TELEGRAM_FAILED', { cause });
     }
 
     const decode = decodeAudio ?? decodeWithFfmpeg;
@@ -611,6 +641,7 @@ module.exports = {
   createVoiceTranscriber,
   decodeWithFfmpeg,
   normalizeSidecarUrl,
+  voiceFailureCause,
   DEFAULT_MAX_VOICE_BYTES,
   DEFAULT_SIDECAR_URL,
   LAST_TRANSCRIPT_CHARS,

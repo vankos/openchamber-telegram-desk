@@ -8,9 +8,9 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
 **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.15.3. The design and the SDK constraints are in
+Status: v1.15.4. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 294 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 303 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -240,6 +240,9 @@ A voice note in an allowed chat is transcribed on the OpenChamber machine and se
 Telegram lead. The path stays local:
 
 1. `getFile` and download the OGG/Opus into memory (20 MB cap; nothing is written to disk).
+   A transient failure (network, timeout, 429 or 5xx) is retried two more times with
+   exponential backoff, and a 429 waits for Telegram's `Retry-After`; a 4xx, an invalid
+   path, a missing token and an oversized file are final.
 2. `ffmpeg` decodes it from stdin to PCM16 mono 16 kHz on stdout.
 3. Choose the dictation target:
    - **OpenChamber (default).** Read `sttLocalModel` from `GET /api/config/settings`, request
@@ -259,7 +262,10 @@ The status gate runs before the download, so a model that is still downloading p
 short reply (`still downloading (N%)`) and no Telegram file is fetched. A missing model says
 to install one in **Settings → Voice**; a failed download, a missing ffmpeg, a decode error,
 silence and a timeout each get their own clear reply. Nothing is sent to the lead and the
-process never crashes. Without a lead the bot asks to choose one first.
+process never crashes. Without a lead the bot asks to choose one first. A failed Telegram
+download replies `Could not download the voice note from Telegram. Try again.` and keeps the
+type fallback; the service log records its code, HTTP status, transient flag and a redacted
+description, never the bot token.
 
 The GigaAM v3 sidecar is a separate local ONNX service (no PyTorch) in the
 `openchamber-voice` repository. It understands OGG/Opus, WAV and PCM16 on the same

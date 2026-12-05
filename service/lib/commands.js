@@ -33,6 +33,7 @@ const {
 } = require('./format');
 const { normalizePairCode } = require('./ids');
 const { safeError } = require('./log');
+const { voiceFailureCause } = require('./voice');
 
 const mapLimit = async (items, limit, fn) => {
   const results = new Array(items.length);
@@ -369,7 +370,10 @@ const createCommands = ({
     try {
       transcript = String(await transcribeVoice({ voice, chatId }) ?? '').trim();
     } catch (error) {
-      logger?.warn('Voice transcription failed', { code: error?.code, status: error?.status });
+      logger?.warn('Voice transcription failed', {
+        voiceCode: error?.code,
+        ...voiceFailureCause(error),
+      });
       return reply(formatVoiceUnavailable(error?.message || 'Could not transcribe the voice note.'));
     }
     if (!transcript) return reply(formatVoiceEmpty());

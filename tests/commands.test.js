@@ -15,7 +15,7 @@ const { createFormState } = require('../service/lib/forms');
 const { silentLogger } = require('../service/lib/log');
 const { VoiceError } = require('../service/lib/voice');
 
-const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = null, menu = null } = {}) => {
+const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = null, menu = null, logger = silentLogger } = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-commands-'));
   let now = 2_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -58,7 +58,7 @@ const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = nul
   });
   const answerEngine = createAnswerEngine({ store, host, telegram, logger: silentLogger, clock: () => now });
   const commands = createCommands({
-    store, host, opencode, sessionEvents, answerEngine, menu, transcribeVoice, sendPhotos, cc, logger: silentLogger, getSettings: () => settings, clock: () => now,
+    store, host, opencode, sessionEvents, answerEngine, menu, transcribeVoice, sendPhotos, cc, logger, getSettings: () => settings, clock: () => now,
   });
   return { dir, store, settings, sent, hostCalls, host, opencode, outbox, sessionEvents, answerEngine, commands, advance: (ms) => { now += ms; } };
 };
@@ -435,6 +435,50 @@ test('a voice note with the dictation model still downloading gets a clear reply
   assert.match(result.text, /Voice note not sent/);
   assert.match(result.text, /still downloading/);
   assert.match(result.text, /12%/);
+  assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
+});
+
+test('the voice handler logs the Telegram cause and keeps the type fallback', async () => {
+  const entries = [];
+  const logger = {
+    debug() {},
+    info() {},
+    warn(message, meta) { entries.push({ message, meta }); },
+    error() {},
+  };
+  const token = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi';
+  const h = await makeHarness({
+    logger,
+    transcribeVoice: async () => {
+      throw new VoiceError('Could not download the voice note from Telegram. Try again.', 'VOICE_TELEGRAM_FAILED', {
+        cause: {
+          code: 500,
+          status: 500,
+          transient: true,
+          description: `downloadFile: HTTP 500 ${token}`,
+        },
+      });
+    },
+  });
+  h.store.setPrimaryChat(100);
+  h.store.addPairedId(100);
+  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Build release' });
+
+  const result = await h.commands.handleVoice({
+    chatId: 100,
+    userId: 100,
+    voice: { file_id: 'voice_file_1' },
+  });
+  assert.match(result.text, /Could not download the voice note from Telegram\. Try again\./);
+  assert.match(result.text, /You can type the message instead\./);
+  const entry = entries.find((item) => item.message === 'Voice transcription failed');
+  assert.ok(entry);
+  assert.equal(entry.meta.voiceCode, 'VOICE_TELEGRAM_FAILED');
+  assert.equal(entry.meta.code, 500);
+  assert.equal(entry.meta.status, 500);
+  assert.equal(entry.meta.transient, true);
+  assert.match(entry.meta.description, /redacted-token/);
+  assert.ok(!JSON.stringify(entries).includes(token));
   assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
 });
 

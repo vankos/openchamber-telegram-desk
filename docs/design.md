@@ -421,6 +421,13 @@ with its selected model.
 An unavailable status is mapped to a user-facing reason
 (`model_download_in_progress` with its percentage, `models_missing`,
 `model_download_failed`, or a generic STT unavailable) and the voice note is not downloaded.
+Telegram file reads are retried at the client: a transient `getFile`/`downloadFile` failure
+(network, timeout, 429 or 5xx) gets two more attempts with exponential backoff (1 s, 2 s),
+and a 429 waits for Telegram's `Retry-After` (capped at 60 s). A 4xx, an invalid path, a
+missing token and an oversized file are final. When the download still fails, `handleVoice`
+replies `Could not download the voice note from Telegram. Try again.` with the existing type
+fallback, and the service log records the original code, HTTP status, transient flag and a
+redacted description. The bot token is part of the download URL and is never logged.
 The WebSocket protocol is the same one the OpenChamber web client uses: `start` with
 `audio/pcm;rate=16000;bits=16` and the selected local model, numbered base64 PCM chunks,
 then `finish`; the final message carries the text. The socket uses no Origin header (Node's

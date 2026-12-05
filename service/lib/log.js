@@ -1,6 +1,8 @@
 'use strict';
 
-const TOKEN_PATTERN = /\b\d{6,}:[A-Za-z0-9_-]{20,}\b/g;
+// The bot token also appears inside URLs (`/file/bot<token>/...`), where the
+// digits follow a letter, so no leading word boundary: match the token itself.
+const TOKEN_PATTERN = /\d{6,}:[A-Za-z0-9_-]{20,}/g;
 const BEARER_PATTERN = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
 
 const redactString = (value) => String(value)

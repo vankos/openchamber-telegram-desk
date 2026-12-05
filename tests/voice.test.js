@@ -9,7 +9,10 @@ const {
   decodeWithFfmpeg,
   normalizeSidecarUrl,
 } = require('../service/lib/voice');
+const { TelegramError } = require('../service/lib/telegram');
 const { silentLogger } = require('../service/lib/log');
+
+const TOKEN = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi';
 
 const APP = 'http://127.0.0.1:57123';
 const PCM = Buffer.from([1, 0, 2, 0, 3, 0, 4, 0]);
@@ -117,6 +120,7 @@ const makeTranscriber = ({
   env = {},
   localModel = null,
   fallbackToApp = false,
+  logger = silentLogger,
 } = {}) => {
   const transcriber = createVoiceTranscriber({
     telegram,
@@ -127,10 +131,24 @@ const makeTranscriber = ({
     fetchImpl: fetchImpl ?? statusFetch(status),
     WebSocketImpl: sockets.FakeWebSocket,
     decodeAudio,
-    logger: silentLogger,
+    logger,
     clock: () => 0x1234,
   });
   return { transcriber, telegram, sockets };
+};
+
+const makeCapturingLogger = () => {
+  const entries = [];
+  const record = (level) => (message, meta) => {
+    entries.push({ level, message, meta });
+  };
+  return {
+    entries,
+    debug: record('debug'),
+    info: record('info'),
+    warn: record('warn'),
+    error: record('error'),
+  };
 };
 
 test('a voice note is downloaded, decoded and transcribed over the dictation socket', async () => {
@@ -227,6 +245,70 @@ test('a Telegram download failure is reported without the bot token', async () =
       return true;
     },
   );
+});
+
+test('a failed getFile carries the retry hint and logs the safe cause', async () => {
+  const telegram = makeTelegram();
+  telegram.getFile = async () => {
+    throw new TelegramError(`getFile: network error ${TOKEN}`, {
+      method: 'getFile',
+      code: 500,
+      transient: true,
+    });
+  };
+  const logger = makeCapturingLogger();
+  const { transcriber } = makeTranscriber({ telegram, logger });
+
+  await assert.rejects(
+    () => transcriber.transcribe({ voice: { file_id: 'voice_file_1' } }),
+    (error) => {
+      assert.equal(error.code, 'VOICE_TELEGRAM_FAILED');
+      assert.match(error.message, /Could not read the voice note from Telegram\. Try again\./);
+      assert.equal(error.cause.code, 500);
+      assert.equal(error.cause.status, 500);
+      assert.equal(error.cause.transient, true);
+      assert.match(error.cause.description, /redacted-token/);
+      return true;
+    },
+  );
+  const entry = logger.entries.find((item) => item.message === 'Voice note getFile failed');
+  assert.ok(entry);
+  assert.equal(entry.meta.code, 500);
+  assert.equal(entry.meta.status, 500);
+  assert.equal(entry.meta.transient, true);
+  assert.ok(!JSON.stringify(logger.entries).includes(TOKEN));
+});
+
+test('a failed download logs code/status/transient and never the token', async () => {
+  const telegram = makeTelegram();
+  telegram.downloadFile = async () => {
+    const error = new Error(`download failed for bot${TOKEN}`);
+    error.code = 500;
+    error.status = 502;
+    error.transient = true;
+    throw error;
+  };
+  const logger = makeCapturingLogger();
+  const { transcriber } = makeTranscriber({ telegram, logger });
+
+  await assert.rejects(
+    () => transcriber.transcribe({ voice: { file_id: 'voice_file_1' } }),
+    (error) => {
+      assert.equal(error.code, 'VOICE_TELEGRAM_FAILED');
+      assert.equal(error.message, 'Could not download the voice note from Telegram. Try again.');
+      assert.equal(error.cause.code, 500);
+      assert.equal(error.cause.status, 502);
+      assert.equal(error.cause.transient, true);
+      return true;
+    },
+  );
+  const entry = logger.entries.find((item) => item.message === 'Voice note download failed');
+  assert.ok(entry);
+  assert.equal(entry.meta.code, 500);
+  assert.equal(entry.meta.status, 502);
+  assert.equal(entry.meta.transient, true);
+  assert.match(String(entry.meta.description), /redacted-token/);
+  assert.ok(!JSON.stringify(logger.entries).includes(TOKEN));
 });
 
 test('ffmpeg missing is a clear decode fallback', async () => {

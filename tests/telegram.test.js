@@ -15,17 +15,22 @@ const jsonResponse = (body, status = 200) => new Response(JSON.stringify(body), 
   headers: { 'content-type': 'application/json' },
 });
 
-const makeClient = (handler) => {
+const makeClient = (handler, options = {}) => {
   const calls = [];
+  const delays = [];
   const client = createTelegramClient({
     token: TOKEN,
     apiBase: 'https://telegram.test',
-    fetchImpl: async (url, options) => {
-      calls.push({ url, options });
-      return handler(url, options, calls.length);
+    fetchImpl: async (url, fetchOptions) => {
+      calls.push({ url, options: fetchOptions });
+      return handler(url, fetchOptions, calls.length);
     },
+    sleepImpl: async (ms) => {
+      delays.push(ms);
+    },
+    ...options,
   });
-  return { client, calls };
+  return { client, calls, delays };
 };
 
 test('getMe and sendMessage use the bot URL and JSON body', async () => {
@@ -147,8 +152,110 @@ test('getFile and downloadFile fetch a voice note with the bot token in the URL'
   assert.match(calls[1].url, /\/file\/bot123456:[^/]+\/voice\/file_1\.oga$/);
 });
 
+test('downloadFile retries a transient network error and succeeds', async () => {
+  const bytes = new Uint8Array([7, 8]);
+  const { client, calls, delays } = makeClient(async (url, options, count) => {
+    if (count === 1) throw new Error(`connect ECONNRESET ${TOKEN}`);
+    return new Response(bytes, { status: 200, headers: { 'content-length': String(bytes.length) } });
+  });
+
+  const buffer = await client.downloadFile('voice/file_1.oga');
+  assert.deepEqual([...buffer], [7, 8]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(delays, [1000]);
+});
+
+test('downloadFile honors Retry-After on a 429 and retries', async () => {
+  const { client, calls, delays } = makeClient(async (url, options, count) => {
+    if (count === 1) return new Response('', { status: 429, headers: { 'retry-after': '2' } });
+    return new Response(new Uint8Array([1]), { status: 200, headers: { 'content-length': '1' } });
+  });
+
+  const buffer = await client.downloadFile('voice/file_1.oga');
+  assert.deepEqual([...buffer], [1]);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(delays, [2000]);
+});
+
+test('downloadFile stops after the retry limit and keeps the transient cause', async () => {
+  const { client, calls, delays } = makeClient(async () => {
+    throw new Error(`network down ${TOKEN}`);
+  });
+
+  await assert.rejects(
+    () => client.downloadFile('voice/file_1.oga'),
+    (error) => {
+      assert.equal(error.transient, true);
+      assert.ok(!error.message.includes(TOKEN));
+      return true;
+    },
+  );
+  assert.equal(calls.length, 3);
+  assert.deepEqual(delays, [1000, 2000]);
+});
+
+test('downloadFile does not retry a 4xx', async () => {
+  const { client, calls, delays } = makeClient(async () => new Response('', { status: 404 }));
+  await assert.rejects(
+    () => client.downloadFile('voice/file_1.oga'),
+    (error) => {
+      assert.equal(error.code, 404);
+      assert.equal(error.transient, false);
+      return true;
+    },
+  );
+  assert.equal(calls.length, 1);
+  assert.deepEqual(delays, []);
+});
+
+test('getFile retries a transient Telegram error and succeeds', async () => {
+  const { client, calls, delays } = makeClient(async (url, options, count) => {
+    if (count === 1) return jsonResponse({ ok: false, error_code: 500, description: 'Internal Server Error' }, 500);
+    return jsonResponse({ ok: true, result: { file_id: 'voice_1', file_path: 'voice/file_1.oga' } });
+  });
+
+  const file = await client.getFile('voice_1');
+  assert.equal(file.file_path, 'voice/file_1.oga');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(delays, [1000]);
+});
+
+test('getFile uses retry_after on a 429 and does not retry a 400', async () => {
+  const { client, calls, delays } = makeClient(async (url, options, count) => {
+    if (count === 1) {
+      return jsonResponse({
+        ok: false,
+        error_code: 429,
+        description: 'Too Many Requests: retry after 3',
+        parameters: { retry_after: 3 },
+      }, 429);
+    }
+    return jsonResponse({ ok: true, result: { file_id: 'voice_1', file_path: 'voice/file_1.oga' } });
+  });
+
+  await client.getFile('voice_1');
+  assert.equal(calls.length, 2);
+  assert.deepEqual(delays, [3000]);
+
+  const bad = makeClient(async () => jsonResponse({
+    ok: false,
+    error_code: 400,
+    description: 'Bad Request: invalid file_id',
+  }, 400));
+  await assert.rejects(
+    () => bad.client.getFile('voice_1'),
+    (error) => {
+      assert.equal(error.code, 400);
+      assert.equal(error.transient, false);
+      return true;
+    },
+  );
+  assert.equal(bad.calls.length, 1);
+  assert.deepEqual(bad.delays, []);
+});
+
 test('downloadFile refuses an oversized voice note and never leaks the token', async () => {
-  const { client } = makeClient(async () => new Response(new Uint8Array(16), {
+  const { client, calls } = makeClient(async () => new Response(new Uint8Array(16), {
     status: 200,
     headers: { 'content-length': '16' },
   }));
@@ -160,6 +267,7 @@ test('downloadFile refuses an oversized voice note and never leaks the token', a
       return true;
     },
   );
+  assert.equal(calls.length, 1, 'TOO_LARGE must not be retried');
 
   const { client: failing } = makeClient(async () => {
     throw new Error('network down');

@@ -29,12 +29,41 @@ const createTelegramClient = ({
   apiBase = process.env.TELEGRAM_DESK_API_BASE || 'https://api.telegram.org',
   fetchImpl = globalThis.fetch,
   clock = Date.now,
+  sleepImpl = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
+  retryAttempts = 3,
+  retryBaseDelayMs = 1_000,
+  retryMaxDelayMs = 60_000,
 } = {}) => {
   let botToken = token;
   const base = String(apiBase).replace(/\/+$/, '');
 
   const setToken = (next) => {
     botToken = next || null;
+  };
+
+  // Only errors explicitly marked transient (network, timeout, 429, 5xx) are
+  // retried. A 429 wait comes from Telegram's retry_after; the rest backs off
+  // exponentially. The cap keeps a voice note handler from stalling for minutes.
+  const retryDelayMs = (error, attempt) => {
+    const retryAfter = Number(error?.retryAfter);
+    if (Number.isFinite(retryAfter) && retryAfter > 0) {
+      return Math.min(retryMaxDelayMs, Math.round(retryAfter * 1000));
+    }
+    return Math.min(retryMaxDelayMs, retryBaseDelayMs * 2 ** Math.max(0, attempt - 1));
+  };
+
+  const withTransientRetry = async (operation) => {
+    const attempts = Math.max(1, Math.floor(Number(retryAttempts) || 1));
+    let attempt = 0;
+    for (;;) {
+      try {
+        return await operation();
+      } catch (error) {
+        attempt += 1;
+        if (error?.transient !== true || attempt >= attempts) throw error;
+        await sleepImpl(retryDelayMs(error, attempt));
+      }
+    }
   };
 
   const call = async (method, params = {}, { timeoutMs, signal } = {}) => {
@@ -324,11 +353,13 @@ const createTelegramClient = ({
       }, { timeoutMs: 10_000 });
     },
     async getFile(fileId) {
-      return call('getFile', { file_id: String(fileId ?? '') });
+      return withTransientRetry(() => call('getFile', { file_id: String(fileId ?? '') }));
     },
     /**
      * Download a file Telegram already described with getFile. The bot token is
-     * part of the URL; it must never reach an error message or a log.
+     * part of the URL; it must never reach an error message or a log. A
+     * transient failure is retried with backoff, 429 waits for Retry-After, and
+     * 4xx/BAD_PATH/TOO_LARGE are final.
      */
     async downloadFile(filePath, { maxBytes = 20 * 1024 * 1024 } = {}) {
       if (!botToken) throw new TelegramError('Bot token is not configured', { method: 'downloadFile', code: 'NO_TOKEN' });
@@ -336,37 +367,41 @@ const createTelegramClient = ({
       if (!clean || clean.includes('..') || clean.includes('\\') || clean.includes('\0')) {
         throw new TelegramError('Telegram returned an invalid file path', { method: 'downloadFile', code: 'BAD_PATH' });
       }
-      let response;
-      try {
-        response = await fetchImpl(`${base}/file/bot${botToken}/${clean}`, {
-          method: 'GET',
-          signal: AbortSignal.timeout(30_000),
-        });
-      } catch {
-        // A network failure is transient; the URL with the token is not repeated.
-        throw new TelegramError('downloadFile: network error', { method: 'downloadFile', transient: true });
-      }
-      if (!response.ok) {
-        throw new TelegramError(`downloadFile: HTTP ${response.status}`, {
-          method: 'downloadFile',
-          code: response.status,
-          transient: response.status === 429 || response.status >= 500,
-        });
-      }
-      const declared = Number(response.headers.get('content-length'));
-      if (Number.isFinite(declared) && declared > maxBytes) {
-        throw new TelegramError('downloadFile: file is too large', { method: 'downloadFile', code: 'TOO_LARGE' });
-      }
-      let buffer;
-      try {
-        buffer = Buffer.from(await response.arrayBuffer());
-      } catch {
-        throw new TelegramError('downloadFile: could not read the file', { method: 'downloadFile', transient: true });
-      }
-      if (buffer.length > maxBytes) {
-        throw new TelegramError('downloadFile: file is too large', { method: 'downloadFile', code: 'TOO_LARGE' });
-      }
-      return buffer;
+      return withTransientRetry(async () => {
+        let response;
+        try {
+          response = await fetchImpl(`${base}/file/bot${botToken}/${clean}`, {
+            method: 'GET',
+            signal: AbortSignal.timeout(30_000),
+          });
+        } catch {
+          // A network failure is transient; the URL with the token is not repeated.
+          throw new TelegramError('downloadFile: network error', { method: 'downloadFile', transient: true });
+        }
+        if (!response.ok) {
+          const retryAfter = Number(response.headers.get('retry-after')) || null;
+          throw new TelegramError(`downloadFile: HTTP ${response.status}`, {
+            method: 'downloadFile',
+            code: response.status,
+            transient: response.status === 429 || response.status >= 500,
+            retryAfter,
+          });
+        }
+        const declared = Number(response.headers.get('content-length'));
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          throw new TelegramError('downloadFile: file is too large', { method: 'downloadFile', code: 'TOO_LARGE' });
+        }
+        let buffer;
+        try {
+          buffer = Buffer.from(await response.arrayBuffer());
+        } catch {
+          throw new TelegramError('downloadFile: could not read the file', { method: 'downloadFile', transient: true });
+        }
+        if (buffer.length > maxBytes) {
+          throw new TelegramError('downloadFile: file is too large', { method: 'downloadFile', code: 'TOO_LARGE' });
+        }
+        return buffer;
+      });
     },
     async sendChatAction({ chatId, action = 'typing' }) {
       return call('sendChatAction', { chat_id: chatId, action }, { timeoutMs: 10_000 });
