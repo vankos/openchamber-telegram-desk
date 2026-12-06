@@ -9,6 +9,7 @@ const path = require('node:path');
 const { Store } = require('../service/lib/store');
 const { silentLogger } = require('../service/lib/log');
 const { createTelegramClient } = require('../service/lib/telegram');
+const { removeDir } = require('./helpers/remove-dir');
 const {
   MediaError,
   assertUnchanged,
@@ -68,7 +69,7 @@ const make = async () => {
     sender,
     calls,
     write,
-    cleanup: async () => fs.rm(dir, { recursive: true, force: true }),
+    cleanup: async () => removeDir(dir, { store }),
   };
 };
 
@@ -205,6 +206,24 @@ test('a file outside the allowed roots is refused', async () => {
       },
     );
     assert.equal(h.calls.photo.length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a path equal to an allowed root is not-a-file, not outside-roots', async () => {
+  const h = await make();
+  try {
+    const root = await fs.realpath(h.root);
+    await assert.rejects(
+      () => h.sender.send({ chatId: 100, images: [root], roots: [root] }),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_NOT_FILE');
+        assert.equal(error.status, 400);
+        return true;
+      },
+    );
+    assert.equal(h.calls.photo.length + h.calls.group.length + h.calls.document.length, 0);
   } finally {
     await h.cleanup();
   }

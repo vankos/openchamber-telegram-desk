@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const { Store } = require('../service/lib/store');
 const { createCrewNotices, formatCrewWakePrompt, PROMPT_MAX } = require('../service/lib/crew-notices');
+const { removeDir } = require('./helpers/remove-dir');
 
 const silent = { debug() {}, info() {}, warn() {}, error() {} };
 
@@ -91,7 +92,7 @@ const setup = async ({ tasks = [], leadId = 'ses_lead', enabled = true } = {}) =
 
 const cleanup = async (h) => {
   h.notices.stop();
-  await fs.rm(h.dir, { recursive: true, force: true });
+  await removeDir(h.dir, { store: h.store });
 };
 
 test('the first poll seeds the watermark and wakes nobody for old tasks', async () => {
@@ -197,7 +198,7 @@ test('a restart keeps the watermark and does not wake again', async () => {
     assert.equal(result.woke, 0);
     assert.equal(sends.length, 0, 'the restart does not wake the lead twice');
   } finally {
-    await fs.rm(dataDir, { recursive: true, force: true });
+    await removeDir(dataDir);
   }
 });
 

@@ -120,7 +120,7 @@ const inspectImage = async (rawPath, roots) => {
   } catch {
     return { ok: false, path: value, code: 'MEDIA_NOT_FOUND', error: 'File not found.' };
   }
-  if (!roots.some((root) => isInside(file, root))) {
+  if (!roots.some((root) => file === root || isInside(file, root))) {
     return {
       ok: false,
       path: value,

@@ -9,6 +9,7 @@ const path = require('node:path');
 const { Store } = require('../service/lib/store');
 const { createOutbox } = require('../service/lib/outbox');
 const { silentLogger } = require('../service/lib/log');
+const { removeDir } = require('./helpers/remove-dir');
 
 const photo = (name) => ({ kind: 'path', path: `C:\\temp\\opencode\\${name}`, name, mime: 'image/png' });
 
@@ -45,7 +46,7 @@ const make = async () => {
     outbox,
     calls,
     advance: (ms) => { now += ms; },
-    cleanup: async () => fs.rm(dir, { recursive: true, force: true }),
+    cleanup: async () => removeDir(dir, { store }),
   };
 };
 

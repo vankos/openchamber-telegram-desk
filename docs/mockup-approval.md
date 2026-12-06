@@ -73,9 +73,16 @@ Replace the setting, or delete the file and restart the service, to rotate the t
 - `TELEGRAM_DESK_ALLOW_INSECURE=1` bypasses the service bearer on loopback as an existing
   development escape hatch. `/media` still needs its media token, but do not use that mode on
   a shared machine.
+- The `send-mockup.mjs` e2e test uses a copied `serviceRequestBodySchema` in
+  `tests/smoke.test.js`, not the host's live schema. If OpenChamber changes that schema, the
+  copy and the test must be updated; the live host route remains authoritative.
 - `media-out` has its own `isInside`, aligned with the reply-media checker: it accepts a
   child named like `..proof`, resolves symlinks/junctions before containment, and `/media`
   tests cover a `..proof.png` file and a Windows junction lead directory.
+- `allowedImageRoots` (reply embeds) checks for a filesystem root before realpath, so a
+  junction to a filesystem root can still be added as a reply-image root. `/media` uses
+  `allowedMediaRoots`, which filters after realpath; the reply-embed junction edge remains an
+  accepted residual.
 
 ## Endpoint
 

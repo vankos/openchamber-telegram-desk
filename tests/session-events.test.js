@@ -11,6 +11,7 @@ const { createOutbox } = require('../service/lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('../service/lib/session-events');
 const { createAnswerEngine } = require('../service/lib/answers');
 const { silentLogger } = require('../service/lib/log');
+const { removeDir } = require('./helpers/remove-dir');
 
 const settle = () => new Promise((resolve) => setTimeout(resolve, 15));
 
@@ -693,8 +694,8 @@ test('a lead reply with an embedded image sends a captioned photo and strips the
     assert.equal(h.sent.length, 0, 'the caption replaces the separate text');
     assert.equal(h.store.messageRoute(100, 901).sessionId, 'ses_1');
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(dir);
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -727,8 +728,8 @@ test('a lead reply with only an image sends no caption and no heading message', 
     assert.equal(h.sent.length, 0, 'no separate heading message either');
     assert.equal(h.store.messageRoute(100, 901).sessionId, 'ses_1');
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(dir);
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -761,8 +762,8 @@ test('a lead reply too long for a caption sends the photos first and the text af
     assert.match(h.sent[0].text, /finished/);
     assert.doesNotMatch(h.sent[0].text, /!\[/);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(dir);
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -789,8 +790,8 @@ test('a missing embedded image stays as a text line and the turn still notifies'
     assert.match(h.sent[0].text, /screenshot/);
     assert.doesNotMatch(h.sent[0].text, /!\[/);
   } finally {
-    await fs.rm(dir, { recursive: true, force: true });
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(dir);
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -863,7 +864,7 @@ test('turn-finished closes open form and permission cards even when notification
     assert.ok(h.edits.some((edit) => edit.messageId === permission.messageId && /Question answered or closed in OpenChamber\./.test(edit.text)));
     assert.equal(h.store.state.outbox.length, 0);
   } finally {
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -892,7 +893,7 @@ test('turn-started closes a queued form card and removes it from the outbox', as
     assert.equal(h.store.state.outbox.length, 0);
     assert.equal(h.events.pendingCounts().questions, 0);
   } finally {
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -913,7 +914,7 @@ test('turn-failed closes open cards and still sends the allowed failure card', a
     assert.equal(h.sent.length, sentBefore + 1);
     assert.match(h.sent.at(-1).text, /boom/);
   } finally {
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -936,7 +937,7 @@ test('startup closes the live-shaped form card with messageId 592 when the host 
     assert.equal(h.events.pendingCounts().permissions, 0);
     assert.ok(h.edits.some((edit) => edit.messageId === 592 && /Question answered or closed in OpenChamber\./.test(edit.text)));
   } finally {
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -952,7 +953,7 @@ test('startup keeps cards open when the host reports waiting', async () => {
     assert.equal(h.events.pendingCounts().questions, 1);
     assert.equal(h.events.pendingCounts().permissions, 1);
   } finally {
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(h.dir, { store: h.store });
   }
 });
 
@@ -968,6 +969,6 @@ test('startup keeps cards open when the host status call fails', async () => {
     assert.equal(h.events.pendingCounts().questions, 1);
     assert.equal(h.events.pendingCounts().permissions, 1);
   } finally {
-    await fs.rm(h.dir, { recursive: true, force: true });
+    await removeDir(h.dir, { store: h.store });
   }
 });

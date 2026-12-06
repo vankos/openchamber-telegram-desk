@@ -11,6 +11,7 @@ const { promisify } = require('node:util');
 
 const { createDeskService } = require('../service/app');
 const { createLogger } = require('../service/lib/log');
+const { removeDir } = require('./helpers/remove-dir');
 
 const TOKEN = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi';
 const SERVICE_TOKEN = 'service-token-for-tests';
@@ -981,7 +982,7 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(response.body.code, 'NO_TOKEN');
   } finally {
     await noToken.service.stop();
-    await fs.rm(noTokenDir, { recursive: true, force: true });
+    await removeDir(noTokenDir, { recursive: true, force: true });
   }
 
   const noChatDir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-no-chat-'));
@@ -992,10 +993,10 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(response.body.code, 'MEDIA_NO_CHAT');
   } finally {
     await noChat.service.stop();
-    await fs.rm(noChatDir, { recursive: true, force: true });
-    await fs.rm(rawDir, { recursive: true, force: true });
-    await fs.rm(shots, { recursive: true, force: true });
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeDir(noChatDir, { recursive: true, force: true });
+    await removeDir(rawDir, { recursive: true, force: true });
+    await removeDir(shots, { recursive: true, force: true });
+    await removeDir(dir, { recursive: true, force: true });
   }
 });
 
@@ -1030,8 +1031,8 @@ test('smoke: /media returns 409 when a file changes after validation', async () 
     assert.equal(h.media.document.length, 0);
   } finally {
     await h.service.stop();
-    await fs.rm(shots, { recursive: true, force: true });
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeDir(shots, { recursive: true, force: true });
+    await removeDir(dir, { recursive: true, force: true });
   }
 });
 
@@ -1039,7 +1040,9 @@ test('smoke: /media accepts a Windows junction lead directory', {
   skip: process.platform !== 'win32',
 }, async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-junction-'));
-  const target = await fs.mkdtemp(path.join(os.tmpdir(), 'td-media-junction-target-'));
+  // Outside raw temp and Documents: only the resolved lead directory can allow
+  // this file, so the test fails if the junction is ignored.
+  const target = await fs.mkdtemp(path.join(os.homedir(), 'td-media-junction-target-'));
   const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'td-media-junction-parent-'));
   const link = path.join(parent, 'lead-link');
   const file = path.join(target, 'junction.png');
@@ -1058,9 +1061,9 @@ test('smoke: /media accepts a Windows junction lead directory', {
   } finally {
     await h.service.stop();
     await fs.rmdir(link);
-    await fs.rm(target, { recursive: true, force: true });
-    await fs.rm(parent, { recursive: true, force: true });
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeDir(target, { recursive: true, force: true });
+    await removeDir(parent, { recursive: true, force: true });
+    await removeDir(dir, { recursive: true, force: true });
   }
 });
 
@@ -1147,8 +1150,8 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
   } finally {
     if (proxy) await new Promise((resolve) => proxy.close(resolve));
     await h.service.stop();
-    await fs.rm(shots, { recursive: true, force: true });
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeDir(shots, { recursive: true, force: true });
+    await removeDir(dir, { recursive: true, force: true });
   }
 });
 
@@ -1173,8 +1176,8 @@ test('smoke: an invalid media-token setting warns and falls back to the generate
     assert.equal(h.media.photo.length, 1);
   } finally {
     await h.service.stop();
-    await fs.rm(shots, { recursive: true, force: true });
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeDir(shots, { recursive: true, force: true });
+    await removeDir(dir, { recursive: true, force: true });
   }
 });
 
@@ -1205,7 +1208,7 @@ test('smoke: a valid media-token setting is reported and replaces the file token
     assert.equal(h.media.photo.length, 1);
   } finally {
     await h.service.stop();
-    await fs.rm(shots, { recursive: true, force: true });
-    await fs.rm(dir, { recursive: true, force: true });
+    await removeDir(shots, { recursive: true, force: true });
+    await removeDir(dir, { recursive: true, force: true });
   }
 });
