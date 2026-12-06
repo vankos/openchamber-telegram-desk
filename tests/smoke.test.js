@@ -1092,7 +1092,7 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
           const parsed = serviceRequestBodySchema.safeParse(JSON.parse(raw));
           if (!parsed.success) throw new Error('invalid service request envelope');
           const envelope = parsed.data;
-          if (envelope.method !== 'POST' || envelope.path !== '/media'
+          if (envelope.method !== 'POST' || !['/media', '/notify'].includes(envelope.path)
             || typeof envelope.body !== 'string' || !envelope.query?.mediaToken) {
             throw new Error('unexpected service request');
           }
@@ -1147,6 +1147,25 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
     assert.ok(h.sent.some((message) => message.text === 'Please approve'));
     assert.equal(h.service.store.messageRoute(100, 701).sessionId, 'ses_seed');
     assert.equal(h.service.store.messageRoute(100, 702).sessionId, 'ses_seed');
+
+    const notifyScript = path.join(__dirname, '..', 'scripts', 'notify.mjs');
+    const notifyRun = await execFileAsync(process.execPath, [
+      notifyScript,
+      '--type',
+      'started',
+      '--text',
+      'CLI started',
+      '--token-file',
+      tokenPath,
+    ], {
+      env: {
+        ...process.env,
+        OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${proxyPort}/api/openchamber/agent-tool`,
+      },
+      timeout: 20_000,
+    });
+    assert.match(notifyRun.stdout, /Sent started/);
+    assert.ok(h.sent.some((message) => /🚀 Started/.test(message.text) && /CLI started/.test(message.text)));
   } finally {
     if (proxy) await new Promise((resolve) => proxy.close(resolve));
     await h.service.stop();
@@ -1178,6 +1197,89 @@ test('smoke: an invalid media-token setting warns and falls back to the generate
     await h.service.stop();
     await removeDir(shots, { recursive: true, force: true });
     await removeDir(dir, { recursive: true, force: true });
+  }
+});
+
+test('smoke: /notify sends started, result and question types and dedupes', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-notify-'));
+  const root = path.join(os.tmpdir(), 'opencode');
+  await fs.mkdir(root, { recursive: true });
+  const shots = await fs.mkdtemp(path.join(root, 'td-notify-'));
+  const first = path.join(shots, 'one.png');
+  const second = path.join(shots, 'two.png');
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await fs.writeFile(first, png);
+  await fs.writeFile(second, png);
+  const h = await createHarness(dir);
+  const route = `/notify?mediaToken=${encodeURIComponent(h.mediaToken)}`;
+  try {
+    assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
+
+    const denied = await api(h.port, 'POST', '/notify', { type: 'started', text: 'x' });
+    assert.equal(denied.status, 403);
+
+    const started = await api(h.port, 'POST', route, { type: 'started', text: 'Picked up' });
+    assert.equal(started.status, 200);
+    assert.equal(started.body.type, 'started');
+    assert.ok(h.sent.some((message) => /🚀 Started/.test(message.text) && /Picked up/.test(message.text)));
+
+    const result = await api(h.port, 'POST', route, {
+      type: 'result',
+      text: 'Proof attached',
+      images: [first, second],
+      requestId: 'notify-result-1',
+    });
+    assert.equal(result.status, 200);
+    assert.equal(h.media.group.length, 1);
+    assert.equal(h.media.group[0].photos.length, 2);
+    assert.ok(h.sent.some((message) => /✅ Result/.test(message.text) && /Proof attached/.test(message.text)));
+    const sentCount = h.sent.length;
+    const mediaCount = h.media.group.length;
+    const duplicate = await api(h.port, 'POST', route, {
+      type: 'result',
+      text: 'Proof attached',
+      images: [first, second],
+      requestId: 'notify-result-1',
+    });
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.body.duplicate, true);
+    assert.equal(h.sent.length, sentCount);
+    assert.equal(h.media.group.length, mediaCount);
+
+    const originalSendMessage = h.telegram.sendMessage;
+    h.telegram.sendMessage = async () => {
+      throw Object.assign(new Error('busy'), { transient: true });
+    };
+    const failed = await api(h.port, 'POST', route, {
+      type: 'started',
+      text: 'Retry me',
+      requestId: 'notify-retry-1',
+    });
+    h.telegram.sendMessage = originalSendMessage;
+    assert.equal(failed.status, 502);
+    assert.equal(failed.body.code, 'MEDIA_TEXT_FAILED');
+    const retried = await api(h.port, 'POST', route, {
+      type: 'started',
+      text: 'Retry me',
+      requestId: 'notify-retry-1',
+    });
+    assert.equal(retried.status, 200);
+    assert.equal(retried.body.duplicate, undefined);
+
+    const question = await api(h.port, 'POST', route, { type: 'question', text: 'Which branch?' });
+    assert.equal(question.status, 200);
+    assert.ok(h.sent.some((message) => /❓ Question/.test(message.text) && /Which branch\?/.test(message.text)));
+
+    const invalid = await api(h.port, 'POST', route, { type: 'noise', text: 'x' });
+    assert.equal(invalid.status, 400);
+    assert.equal(invalid.body.code, 'NOTIFY_BAD_TYPE');
+  } finally {
+    await h.service.stop();
+    await removeDir(shots);
+    await removeDir(dir);
   }
 });
 

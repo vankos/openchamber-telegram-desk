@@ -19,6 +19,7 @@ const {
 } = require('./forms');
 const { safeError } = require('./log');
 const { allowedImageRoots, extractReplyMedia, CAPTION_LIMIT } = require('./reply-media');
+const { classifyTurn, isNoReply } = require('./turn-filter');
 
 const EVENT_TYPES = new Set([
   'turn-finished',
@@ -70,10 +71,12 @@ const createSessionEvents = ({
   host,
   telegram,
   outbox,
+  opencode = null,
   logger,
   getSettings = () => ({ notifySetting: 'all' }),
   clock = Date.now,
 }) => {
+  const classifier = opencode && typeof opencode.messages === 'function' ? opencode : null;
   const registerRefs = (refs) => {
     for (const { ref, payload } of refs) store.addRef(ref, payload);
   };
@@ -281,6 +284,26 @@ const createSessionEvents = ({
     return { ok: true };
   };
 
+  // The host event carries only the reply, so ask OpenCode which user message
+  // started this turn. A configured classifier fails closed: an unreadable
+  // history must not leak Crew chat or worker replies into Telegram.
+  const allowTurnOrigin = async (request, reply = null) => {
+    if (!classifier) return true;
+    try {
+      const messages = await classifier.messages(request.event.session.id, { limit: 100, timeout: 4_000 });
+      const origin = classifyTurn({ messages, reply });
+      if (!origin.forward) {
+        markDelivery(request, 'suppressed', origin.reason);
+        return false;
+      }
+      return true;
+    } catch (error) {
+      logger?.debug('Could not classify a turn origin', { sessionId: request.event.session.id, code: error?.code });
+      markDelivery(request, 'suppressed', 'turn origin unavailable');
+      return false;
+    }
+  };
+
   const handleTurnFinished = async (request) => {
     // A question blocks the turn, so any turn transition means its card was
     // answered or closed in OpenChamber. Do this even when notification is
@@ -293,6 +316,15 @@ const createSessionEvents = ({
       return;
     }
     const rawReply = String(request.content?.reply ?? '');
+    if (!rawReply.trim()) {
+      markDelivery(request, 'suppressed', 'empty reply');
+      return;
+    }
+    if (!(await allowTurnOrigin(request, rawReply))) return;
+    if (isNoReply(rawReply)) {
+      markDelivery(request, 'suppressed', 'NO REPLY');
+      return;
+    }
     const registry = store.state.sessionRegistry[request.event.session.id] ?? {};
     const media = extractReplyMedia(rawReply, {
       roots: allowedImageRoots({
@@ -341,6 +373,7 @@ const createSessionEvents = ({
       markDelivery(request, 'suppressed', allowed.reason);
       return;
     }
+    if (!(await allowTurnOrigin(request))) return;
     const card = formatTurnFailed({
       sessionTitle: request.content?.sessionTitle ?? request.event.session.id,
       error: request.content?.error ?? { type: 'error', message: 'The turn failed.' },

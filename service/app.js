@@ -16,6 +16,7 @@ const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
 const { createMediaSender, MediaError } = require('./lib/media-out');
 const { createMediaAuth } = require('./lib/media-auth');
+const { createTypedNotifier, TypedNotifyError } = require('./lib/typed-notify');
 const { allowedMediaRoots } = require('./lib/reply-media');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
@@ -146,6 +147,7 @@ const createDeskService = ({
     clock,
     beforeSend: mediaBeforeSend,
   });
+  const typedNotify = createTypedNotifier({ media, logger: log, clock });
   const appUrl = cc.appBases?.[0]
     ?? (env.TELEGRAM_DESK_APP_URL || env.OPENCHAMBER_APP_URL || null);
 
@@ -204,6 +206,7 @@ const createDeskService = ({
     host,
     telegram,
     outbox,
+    opencode,
     logger: log,
     getSettings: () => settings,
     clock,
@@ -616,6 +619,74 @@ const createDeskService = ({
     }
   };
 
+  const handleTypedNotify = async (body, providedToken = '') => {
+    if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
+      return mediaAuthDenied();
+    }
+    if (!settings.botToken) {
+      return {
+        status: 503,
+        body: {
+          ok: false,
+          code: 'NO_TOKEN',
+          error: 'Add a bot token in Settings → Integrations → Telegram Desk → Bot token.',
+        },
+      };
+    }
+    const chatId = store.state.primaryChatId;
+    const effective = effectiveIds(settings.settingsAllowlist, store.state.pairedIds);
+    if (!Number.isSafeInteger(chatId) || chatId === 0 || !effective.includes(chatId)) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: 'MEDIA_NO_CHAT',
+          error: 'Pair a Telegram chat and set a primary chat before sending a notify.',
+        },
+      };
+    }
+    const lead = store.leadSession();
+    const directory = lead.sessionId
+      ? store.state.sessionRegistry[lead.sessionId]?.directory ?? null
+      : null;
+    try {
+      const sent = await typedNotify.send({
+        chatId,
+        type: body?.type,
+        text: body?.text,
+        images: body?.images,
+        requestId: body?.requestId,
+        sessionId: lead.sessionId ?? null,
+        sessionTitle: lead.title ?? null,
+        roots: allowedMediaRoots({ sessionDirectory: directory }),
+      });
+      await store.flush();
+      return { status: 200, body: { ok: true, chatId, ...sent } };
+    } catch (error) {
+      if (error instanceof MediaError || error instanceof TypedNotifyError) {
+        await store.flush();
+        log.warn('Typed notify failed', {
+          code: error.code,
+          status: error.status,
+        });
+        return {
+          status: error.status ?? 400,
+          body: {
+            ok: false,
+            code: error.code ?? 'NOTIFY_FAILED',
+            error: safeError(error).message ?? 'Notify failed.',
+            ...(Array.isArray(error.images) ? { images: error.images } : {}),
+            ...(error.sent ? { sent: error.sent } : {}),
+            ...(error.code === 'MEDIA_TEXT_FAILED' ? { partial: error.partial === true } : {}),
+            ...(error.telegram ? { telegram: error.telegram } : {}),
+          },
+        };
+      }
+      log.error('Typed notify crashed', safeError(error));
+      return { status: 500, body: { ok: false, error: 'Notify failed.' } };
+    }
+  };
+
   const findLeadCandidate = async (sessionId) => {
     const sessions = await commands.listSessions({ includeSubagents: true, withStatus: false, limit: 100 });
     const found = sessions.find((session) => session.id === sessionId);
@@ -808,6 +879,22 @@ const createDeskService = ({
         return;
       }
       const result = await handleMedia(body, providedToken);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+    if (pathname === '/notify' && method === 'POST') {
+      const providedToken = requestMediaToken(req, url);
+      if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
+        const denied = mediaAuthDenied();
+        sendJson(res, denied.status, denied.body);
+        return;
+      }
+      const body = parseJson(await readBody(req));
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: 'invalid json' });
+        return;
+      }
+      const result = await handleTypedNotify(body, providedToken);
       sendJson(res, result.status, result.body);
       return;
     }
@@ -1280,6 +1367,7 @@ const createDeskService = ({
     crewNotices,
     media,
     mediaAuth,
+    typedNotify,
     getBotInfo: () => botInfo,
   };
 };

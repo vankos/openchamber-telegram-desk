@@ -33,6 +33,20 @@ const normalizeSession = (item) => {
   };
 };
 
+const normalizeMessage = (item) => {
+  if (!item || typeof item !== 'object') return null;
+  if (typeof item.id !== 'string' || !item.id) return null;
+  if (typeof item.type !== 'string' || !item.type) return null;
+  return {
+    id: item.id,
+    type: item.type,
+    text: typeof item.text === 'string' ? item.text : null,
+    content: Array.isArray(item.content) ? item.content : null,
+    metadata: item.metadata && typeof item.metadata === 'object' ? item.metadata : null,
+    createdAt: firstNumber(item.time?.created, item.createdAt, item.time?.completed),
+  };
+};
+
 const extractSessionArray = (body) => {
   if (Array.isArray(body)) return body;
   if (!body || typeof body !== 'object') return [];
@@ -51,7 +65,7 @@ const createOpenCodeClient = ({
   const base = String(baseUrl ?? '').replace(/\/+$/, '');
   const available = Boolean(base && token);
 
-  const request = async (path) => {
+  const request = async (path, { timeout = timeoutMs } = {}) => {
     if (!available) throw new OpenCodeError('OpenCode access is not available', 'OPENCODE_UNAVAILABLE', 0);
     let response;
     try {
@@ -61,7 +75,7 @@ const createOpenCodeClient = ({
           Authorization: `Bearer ${token}`,
           Accept: 'application/json',
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(timeout),
       });
     } catch {
       throw new OpenCodeError('OpenCode did not answer', 'OPENCODE_UNAVAILABLE', 0);
@@ -111,12 +125,26 @@ const createOpenCodeClient = ({
       const values = extractSessionArray(body);
       return new Set(values.map((item) => (typeof item === 'string' ? item : item?.id)).filter(Boolean));
     },
+    // Read newest messages for turn-origin classification. Keep this short:
+    // the host waits only 10 s for a session-event handler.
+    async messages(sessionId, { limit = 40, timeout = 4_000 } = {}) {
+      if (typeof sessionId !== 'string' || !sessionId) return [];
+      const body = await request(
+        `/api/session/${encodeURIComponent(sessionId)}/message?limit=${Math.max(1, Math.min(100, Number(limit) || 40))}`,
+        { timeout },
+      );
+      return extractSessionArray(body)
+        .map(normalizeMessage)
+        .filter(Boolean)
+        .sort((left, right) => (right.createdAt || 0) - (left.createdAt || 0));
+    },
   };
 };
 
 module.exports = {
   OpenCodeError,
   createOpenCodeClient,
+  normalizeMessage,
   normalizeSession,
   extractSessionArray,
 };

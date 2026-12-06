@@ -83,7 +83,7 @@ Expected: the bot username printed, one message delivered, no token in the outpu
 1. Ask the agent for a question, then answer it in OpenChamber instead of Telegram.
 2. Expected: the Telegram card edits to `✖ … Question answered or closed in OpenChamber.`
    when that session starts/finishes/fails its next turn; `/status` `pending.questions` is 0.
-3. Leave an open question card, stop the service, answer in OpenChamber, and start 1.16.5.
+3. Leave an open question card, stop the service, answer in OpenChamber, and start 1.17.0.
    Expected: startup asks `sessions.status`, sees an idle session and dismisses the card the
    same way. If the session is `waiting`, the card stays open; if the host call fails, it also
    stays open rather than closing on a guess.
@@ -182,9 +182,12 @@ If the agent opens an answerable page:
 
 ## 4. Turn notifications
 
-1. Keep the default `all` mode and let any top-level session finish.
+1. Keep the default `all` mode, start a turn with a real user message in the app or Telegram,
+   and let it finish.
 2. Expected: the agent's full reply, not an excerpt. A reply that fits arrives as one rich
    message with its Markdown rendered (bold, code, links, tables); the full text is present.
+   A turn started by a Crew chat (`# Crew chat …`), a worker prompt, a scheduled task or a
+   system message must not reach Telegram; `NO REPLY` and an empty reply are suppressed.
 3. Ask the agent for a reply longer than 4,000 characters. Expected: several messages, each
    mapped to the session; the last one carries the end of the reply. No “Reply to this
    message to continue the session.” footer is appended. Reply to any part with a
@@ -200,6 +203,22 @@ If the agent opens an answerable page:
    still records the event.
 7. Switch to `all`; finish a session that was never touched from Telegram; expected: a
    notice.
+8. Send a Telegram reply to the lead and let it finish. Expected: the answer is forwarded
+   (this is a real user turn). Queue another user message while the turn is running; the
+   result must still correspond to the first question and no duplicate result arrives.
+
+### Typed notifications
+
+1. Run `node scripts/notify.mjs --type started --text "Picked up"` from an agent session.
+   Expected: `🚀 Started` + text in the bound chat.
+2. Run it with `--type result --text "Done" --image <path> --request-id r1`. Expected:
+   `✅ Result` text and the image; repeat the same `--request-id`; expected: no second
+   message and the response says duplicate.
+3. Run `--type question --text "Which branch?"`. Expected: `❓ Question` + text; the normal
+   interactive question/permission cards still work through their own path.
+4. Call `/notify` without the media token. Expected: `403 MEDIA_LEAD_ONLY`.
+5. Simulate a Telegram busy/error, then retry with the same `request-id`; expected: the
+   retry sends once and does not duplicate a successful send.
 
 ### Crew completion wakes
 

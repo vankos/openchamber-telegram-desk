@@ -5,15 +5,17 @@ Telegram cards with buttons; the answer goes back to the session that asked. A s
 surface covers `/new`, `/status`, `/sessions`, `/digest`, `/questions`, and replying to any bot message
 sends the text to its session. Plain text goes to the bound lead, and a
 Telegram voice note is transcribed locally and sent to the lead the same way. Pick one
-**Telegram lead** session: its questions, permissions, turn notices and failures are the only
-session events that reach Telegram. The lead's mockup `/media` call is the token-gated
-exception, with the same-user worker residual documented in **Security**; `/cc` opens an
-inline **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
+**Telegram lead** session for questions, permissions and user-answer results. Telegram gets
+only **started**, **result** and **question** messages; other assistant replies, Crew-chat
+turns, `NO REPLY` and technical/progress traffic stay in the app. The lead's token-gated
+`/media` and `/notify` calls are the explicit exception, with the same-user worker residual
+documented in **Security**; `/cc` opens an inline **Chamber Control** menu for Now, Questions,
+Crew, Pulse and Lead.
 
-Status: v1.16.5. The design and the SDK constraints are in
+Status: v1.17.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 337 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 354 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -23,8 +25,9 @@ requested.
 ## What you get
 
 - **One Telegram lead.** Choose a session in the panel's **Telegram lead** card. Only that
-  session's questions, permissions, finished turns and failures reach Telegram; every other
-  session is counted as ignored and sends nothing. Commands and replies target the lead,
+  session's questions, permissions and real-user-started turn results/failures reach
+  Telegram; Crew-chat and worker-started turns are suppressed, and every other session is
+  counted as ignored and sends nothing. Commands and replies target the lead,
   `/new` is blocked, and the binding survives restarts. If the lead is deleted or archived,
   delivery pauses and the primary chat asks for a new lead; nothing is selected automatically.
   On startup the service also re-checks a persisted lead against OpenCode and the host, so a
@@ -48,14 +51,21 @@ requested.
   is forwarded once to the bound lead as a compact prompt. Removing a reaction and
   duplicate updates are ignored; custom emoji are forwarded but never answer. Only the
   primary chat and an allowlisted user are accepted.
-- **Turn notices.** Finished turns send the agent's full reply, formatted as a Telegram rich
-  message when it fits (32k characters) or split across ordinary messages otherwise. Failed
-  turns send a short error card. The bot adds no reply-hint footer; replying to a notice
-  still continues its session. Per-session and global cooldowns apply when no lead is
-  bound; the bound lead's notices bypass both so fast consecutive lead turns are delivered
-  (outbox pacing and Telegram 429 handling still apply). The default mode is
-  `all`; switch to `active` to hear only from sessions that recently interacted with
-  Telegram, or `off`.
+- **Turn notices.** A finished turn is sent only when it was **started by a real app or
+  Telegram user message**. A turn started by a Crew chat (`# Crew chat …`), a worker
+  (`metadata.openchamber.promptedBy`), a scheduled task or a system/synthetic message is
+  suppressed; `NO REPLY`, empty replies and turn-origin read failures are suppressed too.
+  A real user turn's failure still sends a short error card. Finished replies use a Telegram
+  rich message when they fit (32k characters) or ordinary parts otherwise. The bot adds no
+  reply-hint footer; replying to a notice continues its session. Per-session/global cooldowns
+  apply without a lead; a bound lead bypasses them, while outbox pacing and 429 handling
+  remain. The default mode is `all`; `active` hears only recently active sessions, `off` is
+  silent.
+- **Typed lead notifications.** `POST /notify` (and `scripts/notify.mjs`) send a lead-only
+  `type: started | result | question` with text and optional images. `requestId` makes a
+  successful retry idempotent; a Telegram busy/error response can be retried with the same id.
+  Typed `question` is a text notification; the interactive question and permission cards
+  still come from the normal `question-asked`/`permission-asked` path.
 - **Reply routing.** Reply to any bot message and the text goes to the session it belongs
   to. Replying to an open question card answers its text field instead. For a normal bot
   message the agent receives `↪ В ответ на: <quoted>` (one line, at most 200 characters),
@@ -564,7 +574,7 @@ are forwarded as `[custom emoji]` and never answer automatically.
 - The bot token is never returned by `/status`, never stored in `state.json`, and is
   redacted from logs together with bearer values. Its storage is OpenChamber's:
   `guest-auth.json` in the OpenChamber config folder holds it in plain text (see above).
-- `/media` also requires a lead-only media token. It is the secret **Lead-only media token**
+- `/media` and `/notify` also require a lead-only media token. It is the secret **Lead-only media token**
   integration setting when valid, otherwise `<service data dir>/media-token` generated with
   32 random bytes and mode 0600. A request without it gets `403`; the token is never in a
   `/media` body, a response or a log.
@@ -668,7 +678,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (337 tests)
+npm test          # node:test unit + smoke tests (354 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
@@ -688,6 +698,7 @@ service/main.js       service entry
 service/app.js        loopback HTTP server, poller, settings
 service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox, media, media auth
 scripts/send-mockup.mjs  lead helper for POST /media (reads the token file)
+scripts/notify.mjs       lead typed started/result/question notify helper
 tests/                unit and loopback smoke tests
 docs/design.md        architecture, data model, security, Mermaid flows
 docs/smoke-test.md    real-bot checklist

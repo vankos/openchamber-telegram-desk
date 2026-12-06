@@ -62,7 +62,7 @@ Telegram Bot API  ◄──────────────┐
 │  ┌──────┴───────────────────────────────────────────────┐    │
 │  │ Telegram Desk service (Node, 127.0.0.1)              │    │
 │  │  HTTP: /health /status /sessions /lead /pair /test   │    │
-│  │        /media (lead mockup images)                   │    │
+│  │        /media (lead mockup images) /notify (typed)   │    │
 │  │  /session-events                                     │    │
 │  │  poller ── outbox ── command router ── form engine   │    │
 │  │  menu engine ── CC client ────────────────────────┐  │    │
@@ -701,6 +701,43 @@ and documents share the ten-item album; a document is used when a file is not JP
 over the 10 MB photo limit. Captions and text are plain, HTML-escaped, capped at 1,024 and
 4,096 characters.
 
+### 4.15 Telegram noise filter and typed notifications
+
+```
+turn-finished (reply)
+        │
+        ├─ read newest session messages (OpenCode /api/session/:id/message)
+        ├─ find the assistant message matching the reply
+        ├─ walk older to its starting user message
+        │    ├─ real user ──────────────────────────────▶ normal result card
+        │    ├─ "# Crew chat …" ───────────────────────▶ suppressed
+        │    ├─ metadata.openchamber.promptedBy/schedule ▶ suppressed
+        │    └─ system/synthetic/no history ───────────▶ suppressed (fail closed)
+        ├─ reply "NO REPLY" / empty ────────────────────▶ suppressed
+        └─ turn-failed ── same origin check ───────────▶ error card only for a real user
+
+POST /notify (lead-only media token)
+        └─ {type: started|result|question, text?, images?, requestId?}
+             ├─ type label + text, then media (text-only or images)
+             ├─ same media target/roots/limits as /media
+             ├─ requestId: successful result cached 10 min ──▶ duplicate: true
+             └─ failure is not cached; retry with the same id
+```
+
+The filter reads newest-first messages and matches the final assistant message by its reply
+text; the first user message older than that assistant message is the turn origin. This works
+when a user queues another message while the turn is running. If the history cannot be read,
+the turn is suppressed rather than guessed: the app still shows everything, and the lead can
+send an explicit `/notify` result. `turn-failed` uses the same origin check with no reply
+match. Question, permission, page and command replies are separate paths and are unchanged;
+the interactive question/permission cards remain the `question` surface.
+
+`/notify` is lead-only through the same `media-token` as `/media` (query via the guest proxy
+or header on a direct call). It sends `🚀 Started`, `✅ Result` or `❓ Question` followed by the
+text, then any images through `media-out`; image paths and limits are identical to `/media`.
+`requestId` is optional and makes a successful retry idempotent; a failed send is retryable
+with the same id. The CLI wrapper is `scripts/notify.mjs`.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -719,7 +756,7 @@ over the 10 MB photo limit. Captions and text are plain, HTML-escaped, capped at
   service memory. It is never written to state, never returned by `/status`, never logged,
   and never accepted by `/media`; the logger redacts `123456:AA…` patterns and `Bearer`
   values. Media log lines carry only counts, bytes and the chat id, never paths.
-- **Media auth.** `/media` additionally needs the lead-only token: the secret
+- **Media auth.** `/media` and `/notify` additionally need the lead-only token: the secret
   `media-token` integration setting when set, otherwise `<data dir>/media-token` generated
   with 32 random bytes and mode 0600. The guest proxy cannot carry a custom header, so the
   lead passes it as `query.mediaToken`; a direct call uses `X-Telegram-Desk-Media-Token`.
@@ -866,6 +903,12 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   `sendMediaGroup` album delivery, the caption on the first item, the text follow-up and both
   message routes. A separate real-client test asserts `media[0].caption`/`parse_mode` and no
   caption on `media[1]` in the multipart form itself.
+- Noise filter: a real user-started turn forwards; Crew chat, worker promptedBy, scheduled,
+  system/synthetic and unreadable-history turns suppress; `NO REPLY` and empty replies
+  suppress; a queued newer user message does not replace the turn start; duplicate events do
+  not send twice; question/permission cards are unchanged. Typed notify: started/result/
+  question labels, images with result, invalid type `400`, requestId dedupe after success,
+  retry after an error, and lead-token `403` without a token.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

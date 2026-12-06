@@ -3,7 +3,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 
-const { createOpenCodeClient, normalizeSession } = require('../service/lib/opencode');
+const { createOpenCodeClient, normalizeMessage, normalizeSession } = require('../service/lib/opencode');
 
 const json = (body, status = 200) => new Response(JSON.stringify(body), {
   status,
@@ -73,6 +73,35 @@ test('findArchivedSession returns an archived record while listSessions hides it
   assert.equal(await client.findArchivedSession('ses_missing'), null);
   assert.match(calls[0], /\/api\/session\?archived=true&limit=100$/);
   assert.deepEqual((await client.listSessions()).map((session) => session.id), ['ses_new']);
+});
+
+test('reads newest messages and normalizes the user prompt metadata', async () => {
+  const calls = [];
+  const client = createOpenCodeClient({
+    baseUrl: 'http://127.0.0.1:4096',
+    token: 'service-secret',
+    fetchImpl: async (url) => {
+      calls.push(String(url));
+      return json({
+        data: [
+          { id: 'msg_a', type: 'assistant', text: 'Done', time: { created: 30 } },
+          {
+            id: 'msg_u',
+            type: 'user',
+            text: 'Fix it',
+            metadata: { openchamber: { promptedBy: { sessionID: 'ses_lead' } } },
+            time: { created: 20 },
+          },
+        ],
+      });
+    },
+  });
+  const messages = await client.messages('ses_1', { limit: 20 });
+  assert.deepEqual(messages.map((message) => message.id), ['msg_a', 'msg_u']);
+  assert.equal(messages[1].metadata.openchamber.promptedBy.sessionID, 'ses_lead');
+  assert.match(calls[0], /\/api\/session\/ses_1\/message\?limit=20$/);
+  assert.equal(normalizeMessage({ id: 'msg_1', type: 'user', text: 'x' }).text, 'x');
+  assert.equal(normalizeMessage({ type: 'user' }), null);
 });
 
 test('accepts a wrapped { data } session list', async () => {

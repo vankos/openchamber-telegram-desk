@@ -29,7 +29,13 @@ const baseEvent = (type, extra = {}) => ({
   },
 });
 
-const makeHarness = async ({ notifySetting = 'active', rich = false } = {}) => {
+const turnFinished = (reply) => {
+  const request = baseEvent('turn-finished');
+  request.content = { type: 'turn-finished', sessionTitle: 'Lead', reply, replyTruncated: false };
+  return request;
+};
+
+const makeHarness = async ({ notifySetting = 'active', rich = false, opencode = null } = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-events-'));
   let now = 1_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -84,6 +90,7 @@ const makeHarness = async ({ notifySetting = 'active', rich = false } = {}) => {
     host,
     telegram,
     outbox,
+    opencode,
     logger: silentLogger,
     getSettings: () => ({ notifySetting }),
     clock: () => now,
@@ -174,6 +181,83 @@ test('permission-asked creates Allow/Deny buttons and stores the request', async
   assert.ok(permission);
   assert.equal(permission.messageId, 501);
   assert.equal(permission.closed, false);
+});
+
+test('only a turn started by a real user message reaches Telegram', async () => {
+  let messages = [
+    { type: 'assistant', text: 'Done' },
+    { type: 'user', text: 'Please fix the parser' },
+  ];
+  const h = await makeHarness({
+    notifySetting: 'all',
+    opencode: { messages: async () => messages },
+  });
+
+  const userTurn = turnFinished('Done');
+  assert.equal((await h.events.handle(userTurn)).ok, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1);
+  assert.match(h.sent[0].text, /Done/);
+
+  messages = [
+    { type: 'assistant', text: 'Done' },
+    { type: 'user', text: '# Crew chat #Galera project reports\nThread: #Galera project reports' },
+  ];
+  const crewTurn = turnFinished('Done');
+  assert.equal((await h.events.handle(crewTurn)).ok, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1, 'Crew chat turn is suppressed');
+  assert.equal(h.store.state.recentEvents.find((event) => event.id === crewTurn.event.id).delivery, 'suppressed');
+
+  messages = [
+    { type: 'assistant', text: 'Done' },
+    { type: 'user', text: 'Run this task', metadata: { openchamber: { promptedBy: { sessionID: 'ses_lead' } } } },
+  ];
+  const workerTurn = turnFinished('Done');
+  assert.equal((await h.events.handle(workerTurn)).ok, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1, 'worker prompt is suppressed');
+
+  messages = [
+    { type: 'assistant', text: 'NO REPLY' },
+    { type: 'user', text: 'Please fix the parser' },
+  ];
+  const noReplyTurn = turnFinished('NO REPLY');
+  assert.equal((await h.events.handle(noReplyTurn)).ok, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1, 'NO REPLY is suppressed');
+  assert.equal(h.store.state.recentEvents.find((event) => event.id === noReplyTurn.event.id).delivery, 'suppressed');
+
+  messages = [
+    { type: 'user', text: '# Crew chat #Galera project reports\nFrom: QA (worker)' },
+  ];
+  const failed = baseEvent('turn-failed');
+  failed.content = { type: 'turn-failed', sessionTitle: 'Lead', error: { type: 'error', message: 'tool failed' } };
+  assert.equal((await h.events.handle(failed)).ok, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1, 'a Crew chat failure is suppressed');
+});
+
+test('a duplicate turn-finished event is not forwarded twice', async () => {
+  const messages = [
+    { type: 'assistant', text: 'Done' },
+    { type: 'user', text: 'Please fix the parser' },
+  ];
+  const h = await makeHarness({
+    notifySetting: 'all',
+    opencode: { messages: async () => messages },
+  });
+  const request = turnFinished('Done');
+  assert.equal((await h.events.handle(request)).ok, true);
+  assert.equal((await h.events.handle(request)).duplicate, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 1);
 });
 
 test('turn-finished notifies only watched sessions in active mode', async () => {
