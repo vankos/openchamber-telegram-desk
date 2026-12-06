@@ -719,8 +719,11 @@ over the 10 MB photo limit. Captions and text are plain, HTML-escaped, capped at
   with 32 random bytes and mode 0600. The guest proxy cannot carry a custom header, so the
   lead passes it as `query.mediaToken`; a direct call uses `X-Telegram-Desk-Media-Token`.
   The token is compared in constant time, is never put in a `/media` body, response or log,
-  and a missing/wrong token is `403 MEDIA_LEAD_ONLY`. This is a local token barrier, not OS
-  isolation; the file path is not given to workers.
+  and a missing/wrong token is `403 MEDIA_LEAD_ONLY`. The host guest proxy and the agent-tool
+  endpoint expose no verifiable caller session, so this is a shared-secret barrier, not
+  identity or OS isolation: a worker with same-user shell access can read the file or the
+  setting and send. The boundary is worker isolation/policy; the file path is not given to
+  workers and the fixed setting is the stricter option.
 - **Media paths.** `/media` accepts absolute local files only, resolves symlinks and
   junctions, and requires the real file to stay inside the raw temp folder, the temp opencode
   folder, `Documents` or the lead session's directory. A filesystem root is never added. It

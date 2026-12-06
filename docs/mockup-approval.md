@@ -31,11 +31,28 @@ The lead passes the token in one of two ways:
 When a fixed integration token is used, give `scripts/send-mockup.mjs` a file containing it
 with `--token-file` (or set `TELEGRAM_DESK_MEDIA_TOKEN_FILE`); the generated file no longer
 works. Never put the token in the `/media` JSON body, an answer, a chat message or a log. A
-caller without the token gets `403 MEDIA_LEAD_ONLY`; this is what keeps workers and other
-shells out. The token is a local barrier, not OS isolation: keep the token file path out of worker
-prompts. For a strict setup, use the integration setting instead of the generated file,
-because any process that can read the data folder can read the file. Replace the setting, or
-delete the file and restart the service, to rotate it.
+caller without the token gets `403 MEDIA_LEAD_ONLY`.
+
+### Security boundary (residual risk)
+
+There is no caller identity to use. The host guest-service proxy carries none, and the
+agent-tool endpoint is a fixed OpenChamber action dispatcher that does not proxy to Telegram
+Desk. This was checked against the installed endpoint: `projects.list` returns action data
+only, and its handler has no route to a guest service and no session-id header. `/media` therefore cannot prove cryptographically that the caller is the lead. The
+media token is a shared secret and a barrier, not an identity:
+
+- A worker with shell access under the same OS user can read the fixed setting (if it can
+  read OpenChamber's settings) or the generated file, and then send.
+- The boundary is worker isolation and policy: do not give workers the token file path or
+  the setting, keep approval work on the lead, and use the fixed integration setting rather
+  than the generated file for a stricter setup.
+- For a hard boundary, isolate workers at the OS/account level; this token cannot replace
+  that.
+- Within this limitation the token is still useful: it is never logged, never in the
+  `/media` JSON body, never returned in a response, and ordinary workers that only have the
+  guest proxy cannot send without it.
+
+Replace the setting, or delete the file and restart the service, to rotate the token.
 
 ## Endpoint
 

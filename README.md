@@ -561,7 +561,12 @@ are forwarded as `[custom emoji]` and never answer automatically.
 - `/media` also requires a lead-only media token. It is the secret **Lead-only media token**
   integration setting when set, otherwise `<service data dir>/media-token` generated with 32
   random bytes and mode 0600. A request without it gets `403`; the token is never in a
-  `/media` body, a response or a log. This is a local token barrier, not OS isolation.
+  `/media` body, a response or a log.
+- **Residual risk:** that token is a shared secret, not caller identity. The guest proxy and
+  the agent-tool endpoint do not give Telegram Desk a verifiable caller session, so a worker
+  with shell access under the same OS user can read the setting or token file and send. The
+  boundary is worker isolation/policy; use the fixed setting and keep it out of worker
+  prompts. For a hard boundary, isolate workers at the OS/account level.
 - Only allowlisted user or chat IDs are processed. Unknown non-`/start` commands are ignored.
 - Pairing is private-chat only, one code at a time, 10-minute TTL, one use, and rate
   limited per chat.
