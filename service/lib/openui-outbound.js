@@ -41,6 +41,7 @@ const createOpenUiOutbound = ({
   cacheDir = null,
 } = {}) => {
   const cache = new Map();
+  const cacheMax = Math.max(1, Number(cacheLimit) || DEFAULT_CACHE_LIMIT);
   const cacheFile = (key) => (cacheDir ? path.join(cacheDir, `${key}.png`) : null);
 
   const readDiskCache = async (key) => {
@@ -76,6 +77,24 @@ const createOpenUiOutbound = ({
     }
   };
 
+  const pruneDiskCache = async () => {
+    if (!cacheDir) return;
+    try {
+      const names = (await fs.readdir(cacheDir)).filter((name) => name.endsWith('.png'));
+      if (names.length <= cacheMax) return;
+      const entries = await Promise.all(names.map(async (name) => ({
+        name,
+        mtime: (await fs.stat(path.join(cacheDir, name))).mtimeMs,
+      })));
+      entries.sort((left, right) => left.mtime - right.mtime);
+      for (const entry of entries.slice(0, entries.length - cacheMax)) {
+        await fs.rm(path.join(cacheDir, entry.name), { force: true });
+      }
+    } catch {
+      // A cache is an optimisation; never fail a screenshot because pruning did.
+    }
+  };
+
   const cacheGet = (key) => {
     if (!cache.has(key)) return null;
     const value = cache.get(key);
@@ -86,7 +105,7 @@ const createOpenUiOutbound = ({
 
   const cacheSet = (key, value) => {
     cache.set(key, value);
-    while (cache.size > Math.max(1, Number(cacheLimit) || DEFAULT_CACHE_LIMIT)) {
+    while (cache.size > cacheMax) {
       cache.delete(cache.keys().next().value);
     }
   };
@@ -114,6 +133,7 @@ const createOpenUiOutbound = ({
     };
     cacheSet(key, image);
     await writeDiskCache(key, image);
+    await pruneDiskCache();
     return image;
   };
 

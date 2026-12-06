@@ -8,6 +8,7 @@ const {
   extractOpenUiBlocks,
   hasOpenUiBlocks,
   parseProgram,
+  splitOpenUiSegments,
 } = require('../service/lib/openui-lang');
 
 test('extracts openui-lang blocks and keeps the remaining text', () => {
@@ -79,6 +80,19 @@ test('rejects a root reference to a missing statement', () => {
     () => parseProgram('root = missing'),
     (error) => error instanceof OpenUiParseError && /root component/.test(error.message),
   );
+});
+
+test('treats an unterminated fence as a block to the end and strips it', () => {
+  const text = 'Before\n```openui-lang\nroot = Text("x")\n';
+  assert.equal(hasOpenUiBlocks(text), true);
+  const result = extractOpenUiBlocks(text);
+  assert.deepEqual(result.blocks, ['root = Text("x")']);
+  assert.equal(result.text, 'Before');
+  const segments = splitOpenUiSegments(text);
+  assert.equal(segments.length, 2);
+  assert.equal(segments[0].block, false);
+  assert.equal(segments[1].block, true);
+  assert.match(segments[1].text, /root = Text\("x"\)/);
 });
 
 test('rejects a missing root, malformed statements and cycles', () => {

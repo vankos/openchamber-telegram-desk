@@ -5,6 +5,7 @@ const { createOpenUiOutbound } = require('./openui-outbound');
 const CAPTION_LIMIT = 1024;
 const TEXT_LIMIT = 4096;
 const MAX_MEDIA = 10;
+const EMPTY_KEYBOARD_TEXT = 'Choose an option below.';
 
 const escapeHtml = (value) => String(value ?? '').replace(/[&<>"']/g, (char) => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
@@ -102,6 +103,7 @@ const createOpenUiTelegram = ({
     keyboard = null,
     replyToMessageId = null,
     disableNotification = false,
+    timeoutMs = undefined,
   }) => {
     const source = String(plain ?? '');
     if (!source) return null;
@@ -113,6 +115,7 @@ const createOpenUiTelegram = ({
         keyboard,
         replyToMessageId,
         disableNotification,
+        timeoutMs,
       });
     }
     const parts = splitText(source);
@@ -126,6 +129,7 @@ const createOpenUiTelegram = ({
         keyboard: index === parts.length - 1 ? keyboard : null,
         replyToMessageId: index === 0 ? replyToMessageId : null,
         disableNotification,
+        timeoutMs,
       });
     }
     return last;
@@ -136,6 +140,22 @@ const createOpenUiTelegram = ({
     && String(prepared.html ?? '').length <= CAPTION_LIMIT
   );
 
+  const sendKeyboardFallback = async ({
+    chatId,
+    keyboard,
+    replyToMessageId = null,
+    disableNotification = false,
+    timeoutMs = undefined,
+  }) => api.sendMessage({
+    chatId,
+    text: escapeHtml(EMPTY_KEYBOARD_TEXT),
+    plain: EMPTY_KEYBOARD_TEXT,
+    keyboard,
+    replyToMessageId,
+    disableNotification,
+    timeoutMs,
+  });
+
   const sendOpenUiText = async ({
     chatId,
     text,
@@ -143,17 +163,23 @@ const createOpenUiTelegram = ({
     keyboard = null,
     replyToMessageId = null,
     disableNotification = false,
+    timeoutMs = undefined,
   }) => {
     const prepared = await prepareText(text, plain);
     if (!prepared.images.length) {
-      return sendCleanText({
+      const sent = await sendCleanText({
         chatId,
         html: prepared.html,
         plain: prepared.plain,
         keyboard,
         replyToMessageId,
         disableNotification,
+        timeoutMs,
       });
+      if (sent) return sent;
+      return keyboard
+        ? sendKeyboardFallback({ chatId, keyboard, replyToMessageId, disableNotification, timeoutMs })
+        : null;
     }
     if (!keyboard && captionFits(prepared)) {
       const sent = await sendImages({
@@ -167,14 +193,19 @@ const createOpenUiTelegram = ({
       return sent?.first || null;
     }
     await sendImages({ chatId, images: prepared.images, disableNotification });
-    return sendCleanText({
+    const sent = await sendCleanText({
       chatId,
       html: prepared.html,
       plain: prepared.plain,
       keyboard,
       replyToMessageId,
       disableNotification,
+      timeoutMs,
     });
+    if (sent) return sent;
+    return keyboard
+      ? sendKeyboardFallback({ chatId, keyboard, replyToMessageId, disableNotification, timeoutMs })
+      : null;
   };
 
   const stripCaption = async (caption, captionPlain) => {
@@ -328,9 +359,10 @@ const createOpenUiTelegram = ({
     text,
     plain = null,
     keyboard = null,
+    timeoutMs = undefined,
   }) => {
     if (!outbound.hasBlocks(plain || text || '')) {
-      return api.editMessageText({ chatId, messageId, text, plain, keyboard });
+      return api.editMessageText({ chatId, messageId, text, plain, keyboard, timeoutMs });
     }
     // An edit cannot attach media. Send the screenshot(s) and the text as a new
     // message instead of editing the old one, so the block never becomes text.
@@ -339,6 +371,7 @@ const createOpenUiTelegram = ({
       text,
       plain: typeof plain === 'string' ? plain : null,
       keyboard,
+      timeoutMs,
     });
   };
 

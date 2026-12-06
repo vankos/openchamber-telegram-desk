@@ -144,6 +144,11 @@ const screenshotHtml = async (html, { width = 720, timeoutMs = 2_000 } = {}) => 
     `--user-data-dir=${profileDir}`,
     'about:blank',
   ], { stdio: 'ignore', windowsHide: true });
+  let spawnError = null;
+  child.on('error', (error) => {
+    spawnError = error;
+    try { child.kill(); } catch { /* ignore */ }
+  });
   // A hung page must never hold Chrome alive: killing the process rejects any
   // pending CDP call and lets the caller keep the text-only message.
   const killTimer = setTimeout(() => {
@@ -155,13 +160,17 @@ const screenshotHtml = async (html, { width = 720, timeoutMs = 2_000 } = {}) => 
     let port = null;
     const portDeadline = Date.now() + Math.max(400, Math.floor(timeoutMs * 0.5));
     while (!port && Date.now() < portDeadline) {
+      if (spawnError) throw new CdpError(`Chrome could not start: ${spawnError.message || spawnError}`);
       await wait(30);
       try {
         const raw = await fsp.readFile(activePortFile, 'utf8');
         port = Number(String(raw).split(/\r?\n/)[0]);
       } catch { /* starting */ }
     }
-    if (!port) throw new CdpError('Chrome did not expose a DevTools port');
+    if (!port) {
+      if (spawnError) throw new CdpError(`Chrome could not start: ${spawnError.message || spawnError}`);
+      throw new CdpError('Chrome did not expose a DevTools port');
+    }
     let target = null;
     const targetDeadline = Date.now() + Math.max(300, Math.floor(timeoutMs * 0.25));
     while (!target && Date.now() < targetDeadline) {

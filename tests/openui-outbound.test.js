@@ -103,6 +103,22 @@ test('text without a block is returned unchanged and no renderer runs', async ()
   assert.equal(called, 0);
 });
 
+test('the disk cache keeps at most cacheLimit files', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-openui-cache-limit-'));
+  try {
+    const outbound = createOpenUiOutbound({
+      cacheDir: dir,
+      cacheLimit: 2,
+      renderer: async (program) => ({ buffer: Buffer.from(program), width: 720, height: 100 }),
+    });
+    for (const name of ['one', 'two', 'three']) await outbound.prepare(block(name));
+    const files = (await fs.readdir(dir)).filter((name) => name.endsWith('.png'));
+    assert.equal(files.length, 2);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('a missing system browser drops the block and keeps the clean text', async () => {
   const previous = process.env.CHROME_PATH;
   process.env.CHROME_PATH = path.join(os.tmpdir(), 'td-definitely-missing-chrome.exe');

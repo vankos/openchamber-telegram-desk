@@ -8,7 +8,11 @@
 // language. Anything unparsable throws so the outbound layer can drop the block
 // and keep the text instead of sending the program to Telegram.
 
-const OPENUI_FENCE = /```[ \t]*openui-lang[ \t]*\r?\n?([\s\S]*?)```/gi;
+// A fence may be unterminated at the end of a message (a truncated model reply
+// or a cut at the Telegram part boundary). Treating it as a block from the
+// opening fence to the end keeps the program out of Telegram: the wrapper can
+// render it or drop it, but never sends it as text.
+const OPENUI_FENCE = /```[ \t]*openui-lang[ \t]*\r?\n?([\s\S]*?)(?:```|$)/gi;
 
 class OpenUiParseError extends Error {
   constructor(message) {
@@ -298,6 +302,25 @@ const extractOpenUiBlocks = (text) => {
   };
 };
 
+// Split a message into text and openui-lang segments so a formatter can keep a
+// program atomic instead of cutting it in the middle at a Telegram part limit.
+const splitOpenUiSegments = (text) => {
+  const source = String(text ?? '');
+  const segments = [];
+  let start = 0;
+  OPENUI_FENCE.lastIndex = 0;
+  for (;;) {
+    const match = OPENUI_FENCE.exec(source);
+    if (!match) break;
+    if (match.index > start) segments.push({ text: source.slice(start, match.index), block: false });
+    segments.push({ text: match[0], block: true });
+    start = match.index + match[0].length;
+    if (match[0].length === 0) OPENUI_FENCE.lastIndex += 1;
+  }
+  if (start < source.length) segments.push({ text: source.slice(start), block: false });
+  return segments;
+};
+
 const hasOpenUiBlocks = (text) => {
   OPENUI_FENCE.lastIndex = 0;
   return OPENUI_FENCE.test(String(text ?? ''));
@@ -310,5 +333,6 @@ module.exports = {
   extractOpenUiBlocks,
   hasOpenUiBlocks,
   parseProgram,
+  splitOpenUiSegments,
   stripOpenUiBlocks,
 };

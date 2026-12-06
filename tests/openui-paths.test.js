@@ -10,6 +10,7 @@ const { Store } = require('../service/lib/store');
 const { createOutbox } = require('../service/lib/outbox');
 const { createMediaSender } = require('../service/lib/media-out');
 const { createTypedNotifier } = require('../service/lib/typed-notify');
+const { formatTurnFinished } = require('../service/lib/format');
 const { createOpenUiOutbound } = require('../service/lib/openui-outbound');
 const { createOpenUiTelegram } = require('../service/lib/openui-telegram');
 const { silentLogger } = require('../service/lib/log');
@@ -124,6 +125,54 @@ test('a finished reply with photos and a block becomes an album with the clean c
   assert.equal(h.raw.calls.group[0].captionPlain, 'Album');
   assert.equal(h.raw.calls.message.length, 0);
   assertNoProgram(h.raw.calls);
+});
+
+test('a block larger than a Telegram part survives the outbox split without leaking', async () => {
+  const h = await makeStack();
+  const program = `root = Text("${'x'.repeat(4200)}")`;
+  const reply = `Before\n\`\`\`openui-lang\n${program}\n\`\`\`\nAfter`;
+  const card = formatTurnFinished({ sessionTitle: 'Split proof', reply, replyTruncated: false });
+  h.outbox.enqueue({
+    chatId: 100,
+    kind: 'finish',
+    sessionId: 'ses_1',
+    sessionTitle: 'Split proof',
+    text: card.parts[0].text,
+    plain: card.parts[0].plain,
+    parts: card.parts,
+    rich: card.rich,
+  });
+  await h.outbox.drain();
+  assert.equal(h.raw.calls.photo.length, 1, 'the oversized block becomes one screenshot');
+  assertNoProgram(h.raw.calls);
+  assert.doesNotMatch(JSON.stringify(h.raw.calls), /root = Text/);
+  const delivered = [
+    ...h.raw.calls.message.map((message) => message.plain),
+    ...h.raw.calls.photo.map((photo) => photo.captionPlain),
+  ].filter(Boolean).join('\n');
+  assert.match(delivered, /Before/);
+  assert.match(delivered, /After/);
+  assert.equal(h.store.state.outbox.length, 0);
+});
+
+test('an unterminated fence is stripped through the outbox split', async () => {
+  const h = await makeStack();
+  const program = `root = Text("${'y'.repeat(500)}")`;
+  const reply = `Before\n\`\`\`openui-lang\n${program}`;
+  const card = formatTurnFinished({ sessionTitle: 'Unclosed', reply, replyTruncated: false });
+  h.outbox.enqueue({
+    chatId: 100,
+    kind: 'event',
+    sessionId: 'ses_1',
+    parts: card.parts,
+    text: card.parts[0].text,
+    plain: card.parts[0].plain,
+  });
+  await h.outbox.drain();
+  assert.equal(h.raw.calls.photo.length, 1);
+  assertNoProgram(h.raw.calls);
+  assert.doesNotMatch(JSON.stringify(h.raw.calls), /root = Text/);
+  assert.match(JSON.stringify(h.raw.calls), /Before/);
 });
 
 test('a renderer failure still delivers the clean text and never the program', async () => {

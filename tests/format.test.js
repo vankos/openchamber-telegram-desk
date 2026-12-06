@@ -20,6 +20,7 @@ const {
   formatNewSession,
   formatTestMessage,
 } = require('../service/lib/format');
+const { hasOpenUiBlocks } = require('../service/lib/openui-lang');
 
 test('escapeHtml escapes the three dangerous characters', () => {
   assert.equal(escapeHtml('<b>A & B</b>'), '&lt;b&gt;A &amp; B&lt;/b&gt;');
@@ -109,6 +110,34 @@ test('formatTurnFinished keeps rich text inside the Bot API cap', () => {
   assert.ok(title.rich);
   assert.match(title.rich.markdown, /Fix \\\*the\\\* \\\[parser\\\]/);
   assert.ok(title.rich.markdown.length <= 32000);
+});
+
+test('formatTurnFinished keeps a long openui-lang program atomic at the part boundary', () => {
+  const program = `root = Text("${'x'.repeat(4000)}")`;
+  const fence = `\`\`\`openui-lang\n${program}\n\`\`\``;
+  const reply = `${'a'.repeat(3800)}\n${fence}\nAfter`;
+  const card = formatTurnFinished({ sessionTitle: 'Boundary', reply, replyTruncated: false });
+  const holders = card.parts.filter((part) => part.plain.includes('openui-lang'));
+  assert.equal(holders.length, 1, 'the fence is not split between parts');
+  const part = holders[0];
+  assert.equal(hasOpenUiBlocks(part.plain), true);
+  assert.ok(part.plain.includes('```openui-lang'));
+  assert.ok(part.plain.includes('```', part.plain.indexOf('```openui-lang') + 3), 'the closing fence stays in the part');
+  assert.ok(part.plain.includes('x'.repeat(4000)), 'the whole program is in one part');
+  assert.ok(part.plain.length > 3900, 'an atomic fence may exceed the normal part limit');
+  for (const other of card.parts) {
+    if (other === part) continue;
+    assert.doesNotMatch(other.plain, /root = Text/);
+    assert.doesNotMatch(other.plain, /```openui-lang/);
+  }
+});
+
+test('formatTurnFinished keeps an unterminated openui-lang fence with the text', () => {
+  const reply = `Before\n\`\`\`openui-lang\nroot = Text("${'y'.repeat(400)}")`;
+  const card = formatTurnFinished({ sessionTitle: 'Unclosed', reply, replyTruncated: false });
+  const part = card.parts.find((entry) => entry.plain.includes('openui-lang'));
+  assert.ok(part, 'the unterminated fence is still part of the message');
+  assert.equal(hasOpenUiBlocks(part.plain), true);
 });
 
 test('formatTurnFailed includes the error type', () => {

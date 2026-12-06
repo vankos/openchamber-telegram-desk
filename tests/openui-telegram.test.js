@@ -168,6 +168,31 @@ test('a block in plain-only input still renders and keeps the clean text', async
   assert.equal(raw.calls.message.length, 0);
 });
 
+test('a block-only reply keeps its keyboard in a small follow-up message', async () => {
+  const { raw, telegram } = make(fakeOutbound({ images: 1 }));
+  const keyboard = [[{ text: 'Allow', callback_data: 'allow' }]];
+  const text = block('keyboard-only');
+  await telegram.sendMessage({ chatId: 7, text, plain: text, keyboard });
+  assert.equal(raw.calls.photo.length, 1);
+  assert.equal(raw.calls.photo[0].caption, null);
+  assert.equal(raw.calls.message.length, 1);
+  assert.equal(raw.calls.message[0].plain, 'Choose an option below.');
+  assert.deepEqual(raw.calls.message[0].keyboard, keyboard);
+});
+
+test('an ordinary edit still receives its timeoutMs', async () => {
+  const { raw, telegram } = make();
+  await telegram.editMessageText({
+    chatId: 7,
+    messageId: 9,
+    text: 'plain',
+    plain: 'plain',
+    timeoutMs: 1_234,
+  });
+  assert.equal(raw.calls.edit.length, 1);
+  assert.equal(raw.calls.edit[0].timeoutMs, 1_234);
+});
+
 test('messages without a block pass through untouched', async () => {
   const { raw, telegram } = make();
   const payload = { chatId: 7, text: 'plain', plain: 'plain' };

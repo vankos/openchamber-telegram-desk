@@ -54,11 +54,8 @@ test('the CDP client resolves replies, rejects errors and closes pending calls',
   await assert.rejects(hanging, /connection closed/);
 });
 
-test('renders an openui block to a 720 CSS px PNG through the system browser', { timeout: 20000 }, async (t) => {
-  if (!findBrowser()) {
-    t.skip('Chrome/Edge was not found; set CHROME_PATH to run the browser render test.');
-    return;
-  }
+test('renders an openui block to a 720 CSS px PNG through the system browser', { timeout: 20000 }, async () => {
+  assert.ok(findBrowser(), 'Chrome/Edge is required for the render test; set CHROME_PATH if it is not on a default path.');
   const html = renderOpenUiProgram('root = Card("Smoke", [Text("Hello **world**"), Badge("live")]);');
   const shot = await renderHtmlToPng(html, { timeoutMs: 5000 });
   assert.ok(shot.buffer.length > 100, 'the screenshot has bytes');

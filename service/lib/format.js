@@ -1,5 +1,7 @@
 'use strict';
 
+const { splitOpenUiSegments } = require('./openui-lang');
+
 const MAX_MESSAGE = 4096;
 const SAFE_MESSAGE = 3900;
 const RICH_LIMIT = 32000;
@@ -44,38 +46,50 @@ const clipHtmlSafe = (html, max = SAFE_MESSAGE) => {
 
 /**
  * Split raw text into escaped HTML chunks, each within max characters after escaping.
- * Line breaks are preferred; a single longer line is cut between code points. Escaping
- * happens per chunk, so an entity or a tag is never torn in the middle.
+ * Line breaks are preferred; a single longer line is cut between code points. An
+ * openui-lang fence stays one unit even when it exceeds max, because the outbound
+ * wrapper turns it into a screenshot instead of sending its text. Escaping happens
+ * per chunk, so an entity or a tag is never torn in the middle.
  */
 const splitEscapedText = (value, max) => {
   const text = String(value ?? '').replace(/\r\n?/g, '\n').replace(/^\n+|\n+$/g, '');
   if (!text || !Number.isFinite(max) || max <= 0) return [];
 
   const units = [];
-  for (const line of text.split('\n')) {
-    if (escapeHtml(line).length <= max) {
-      units.push(line);
-      continue;
-    }
-    const points = Array.from(line);
-    let at = 0;
-    while (at < points.length) {
-      let low = 1;
-      let high = points.length - at;
-      let best = 0;
-      while (low <= high) {
-        const middle = Math.floor((low + high) / 2);
-        if (escapeHtml(points.slice(at, at + middle).join('')).length <= max) {
-          best = middle;
-          low = middle + 1;
-        } else {
-          high = middle - 1;
-        }
+  const pushOutside = (raw) => {
+    for (const line of raw.split('\n')) {
+      if (escapeHtml(line).length <= max) {
+        units.push(line);
+        continue;
       }
-      if (best <= 0) best = 1;
-      units.push(points.slice(at, at + best).join(''));
-      at += best;
+      const points = Array.from(line);
+      let at = 0;
+      while (at < points.length) {
+        let low = 1;
+        let high = points.length - at;
+        let best = 0;
+        while (low <= high) {
+          const middle = Math.floor((low + high) / 2);
+          if (escapeHtml(points.slice(at, at + middle).join('')).length <= max) {
+            best = middle;
+            low = middle + 1;
+          } else {
+            high = middle - 1;
+          }
+        }
+        if (best <= 0) best = 1;
+        units.push(points.slice(at, at + best).join(''));
+        at += best;
+      }
     }
+  };
+
+  // A program is one unit, even when it is longer than a Telegram message. The
+  // Telegram wrapper extracts it and sends the screenshot, so the part is never
+  // sent as raw text; cutting it here is what leaked `root = ...` to Telegram.
+  for (const segment of splitOpenUiSegments(text)) {
+    if (segment.block) units.push(segment.text);
+    else pushOutside(segment.text);
   }
 
   const chunks = [];

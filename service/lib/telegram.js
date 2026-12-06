@@ -241,6 +241,7 @@ const createTelegramClient = ({
       keyboard = null,
       replyToMessageId = null,
       disableNotification = false,
+      timeoutMs = undefined,
     }) {
       const payload = {
         chat_id: chatId,
@@ -252,12 +253,12 @@ const createTelegramClient = ({
         ...(keyboard ? { reply_markup: { inline_keyboard: keyboard } } : {}),
       };
       try {
-        return await call('sendMessage', payload);
+        return await call('sendMessage', payload, { timeoutMs });
       } catch (error) {
         if (!plain || !shouldFallbackToPlain(error)) throw error;
         const fallback = { ...payload, text: plain };
         delete fallback.parse_mode;
-        return call('sendMessage', fallback);
+        return call('sendMessage', fallback, { timeoutMs });
       }
     },
     async sendPhoto({
