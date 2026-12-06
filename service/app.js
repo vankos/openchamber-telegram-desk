@@ -507,6 +507,10 @@ const createDeskService = ({
     return { status: 200, body: { ok: true, status: getStatus() } };
   };
 
+  // The host guest proxy and the agent-tool dispatcher expose no caller
+  // session id, so /media cannot compare an identity with the bound lead. The
+  // generated/fixed media token is the fallback barrier; the residual risk is
+  // documented in docs/mockup-approval.md.
   const requestMediaToken = (req, url) => {
     const header = req.headers['x-telegram-desk-media-token'];
     if (typeof header === 'string' && header.trim()) return header.trim();
