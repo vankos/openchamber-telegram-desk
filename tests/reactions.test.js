@@ -80,6 +80,7 @@ const makeHarness = async () => {
     available: true,
     async listSessions() { return []; },
     async listActiveSessionIds() { return new Set(); },
+    async messages() { return [{ type: 'user', text: 'Real user request' }]; },
   };
   const cc = {
     async workers() { return { workers: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } }; },

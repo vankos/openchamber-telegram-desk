@@ -209,8 +209,10 @@ If the agent opens an answerable page:
 
 ### Typed notifications
 
-1. Run `node scripts/notify.mjs --type started --text "Picked up"` from an agent session.
-   Expected: `🚀 Started` + text in the bound chat.
+1. From the bound lead session run
+   `node scripts/notify.mjs --type started --text "Picked up"` (or pass `--session <leadId>`).
+   Expected: `🚀 Started` + text in the bound chat. A different sessionId gets
+   `403 NOTIFY_LEAD_ONLY`.
 2. Run it with `--type result --text "Done" --image <path> --request-id r1`. Expected:
    `✅ Result` text and the image; repeat the same `--request-id`; expected: no second
    message and the response says duplicate.

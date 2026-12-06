@@ -74,7 +74,10 @@ test('NO REPLY is detected and empty replies are not forwarded', () => {
   assert.equal(isNoReply('  no_reply  '), true);
   assert.equal(isNoReply('Done'), false);
   assert.equal(classifyTurn({ messages: [] }).forward, false);
-  assert.equal(classifyTurn({ messages: null }).forward, true);
+  assert.deepEqual(classifyTurn({ messages: null }), {
+    forward: false,
+    reason: 'turn origin unavailable',
+  });
 });
 
 test('messageText reads top-level text and text content parts', () => {

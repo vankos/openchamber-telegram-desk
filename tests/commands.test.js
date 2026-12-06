@@ -54,7 +54,14 @@ const makeHarness = async ({ transcribeVoice = null, sendPhotos = null, cc = nul
   };
   const outbox = createOutbox({ store, telegram, logger: silentLogger, clock: () => now });
   const sessionEvents = createSessionEvents({
-    store, host, telegram, outbox, logger: silentLogger, getSettings: () => settings, clock: () => now,
+    store,
+    host,
+    telegram,
+    outbox,
+    opencode: { messages: async () => [{ type: 'user', text: 'Real user request' }] },
+    logger: silentLogger,
+    getSettings: () => settings,
+    clock: () => now,
   });
   const answerEngine = createAnswerEngine({ store, host, telegram, logger: silentLogger, clock: () => now });
   const commands = createCommands({

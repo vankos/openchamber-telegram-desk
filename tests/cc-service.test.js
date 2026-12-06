@@ -127,6 +127,7 @@ const createHarness = async (dataDir, { photoOverride = null, voiceOverride = nu
     },
     async listActiveSessionIds() { return new Set(); },
     async findArchivedSession() { return null; },
+    async messages() { return [{ type: 'user', text: 'Real user request' }]; },
   };
   const service = createDeskService({
     env: {

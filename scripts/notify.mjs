@@ -20,6 +20,7 @@ const parseArgs = (argv) => {
     else if (value === '--text') options.text = argv[++index] ?? '';
     else if (value === '--image') options.images.push(argv[++index] ?? '');
     else if (value === '--request-id') options.requestId = argv[++index] ?? '';
+    else if (value === '--session') options.sessionId = argv[++index] ?? '';
     else if (value === '--token-file') options.tokenFile = argv[++index] ?? '';
     else if (value === '--help' || value === '-h') options.help = true;
     else if (value.startsWith('--')) throw new Error(`Unknown option: ${value}`);
@@ -57,7 +58,7 @@ const readToken = async (explicit) => {
   throw new Error(`Telegram Desk media token not found. Tried: ${files.join(', ')}`);
 };
 
-const usage = 'Usage: node scripts/notify.mjs --type started|result|question [--text TEXT] [--image PATH]... [--request-id ID] [--token-file PATH]';
+const usage = 'Usage: node scripts/notify.mjs --type started|result|question [--text TEXT] [--image PATH]... [--request-id ID] [--session LEAD_SESSION_ID] [--token-file PATH]';
 
 const main = async () => {
   const options = parseArgs(process.argv.slice(2));
@@ -70,8 +71,10 @@ const main = async () => {
   if (!endpoint) throw new Error('OPENCHAMBER_AGENT_TOOL_URL is not set; run this inside an OpenChamber agent session.');
 
   const mediaToken = await readToken(options.tokenFile);
+  const sessionId = options.sessionId || process.env.OPENCODE_SESSION_ID;
+  if (!sessionId) throw new Error('Pass --session <lead session id> or run inside the lead session.');
   const app = new URL(endpoint).origin;
-  const notifyBody = { type: options.type };
+  const notifyBody = { type: options.type, sessionId };
   if (options.text) notifyBody.text = options.text;
   if (options.images.length) notifyBody.images = options.images.filter(Boolean);
   if (options.requestId) notifyBody.requestId = options.requestId;

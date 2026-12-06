@@ -147,7 +147,7 @@ const createDeskService = ({
     clock,
     beforeSend: mediaBeforeSend,
   });
-  const typedNotify = createTypedNotifier({ media, logger: log, clock });
+  const typedNotify = createTypedNotifier({ media, store, logger: log, clock });
   const appUrl = cc.appBases?.[0]
     ?? (env.TELEGRAM_DESK_APP_URL || env.OPENCHAMBER_APP_URL || null);
 
@@ -646,9 +646,28 @@ const createDeskService = ({
       };
     }
     const lead = store.leadSession();
-    const directory = lead.sessionId
-      ? store.state.sessionRegistry[lead.sessionId]?.directory ?? null
-      : null;
+    if (!lead.sessionId) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: 'NOTIFY_NO_LEAD',
+          error: 'No Telegram lead is bound, so a typed notify cannot be accepted.',
+        },
+      };
+    }
+    const claimedSessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
+    if (!claimedSessionId || claimedSessionId !== lead.sessionId) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'NOTIFY_LEAD_ONLY',
+          error: 'Typed notify is lead-only: pass the bound lead sessionId.',
+        },
+      };
+    }
+    const directory = store.state.sessionRegistry[lead.sessionId]?.directory ?? null;
     try {
       const sent = await typedNotify.send({
         chatId,

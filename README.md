@@ -15,7 +15,7 @@ Crew, Pulse and Lead.
 Status: v1.17.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 354 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 357 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -62,8 +62,11 @@ requested.
   remain. The default mode is `all`; `active` hears only recently active sessions, `off` is
   silent.
 - **Typed lead notifications.** `POST /notify` (and `scripts/notify.mjs`) send a lead-only
-  `type: started | result | question` with text and optional images. `requestId` makes a
-  successful retry idempotent; a Telegram busy/error response can be retried with the same id.
+  `type: started | result | question` with text and optional images. `/notify` rejects a
+  request without the bound lead `sessionId` (`NOTIFY_LEAD_ONLY`/`NOTIFY_NO_LEAD`);
+  `scripts/notify.mjs` takes it from `OPENCODE_SESSION_ID` or `--session`. `requestId` makes
+  a successful retry idempotent, including after a service restart; a Telegram busy/error
+  response can be retried with the same id.
   Typed `question` is a text notification; the interactive question and permission cards
   still come from the normal `question-asked`/`permission-asked` path.
 - **Reply routing.** Reply to any bot message and the text goes to the session it belongs
@@ -678,7 +681,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (354 tests)
+npm test          # node:test unit + smoke tests (357 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

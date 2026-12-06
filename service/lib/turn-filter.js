@@ -58,12 +58,14 @@ const findTurnStart = (messages, reply = null) => {
 };
 
 /**
- * A turn may reach Telegram only when a real user message started it. `null`
- * means no classifier is configured (tests/legacy callers) and keeps the old
- * behaviour; a configured classifier with no readable messages fails closed.
+ * A turn may reach Telegram only when a real user message started it. Missing
+ * or unreadable messages fail closed: a configured classifier must never turn
+ * into an accidental forward.
  */
 const classifyTurn = ({ messages = null, reply = null } = {}) => {
-  if (messages === null || messages === undefined) return { forward: true, reason: 'no classifier' };
+  if (messages === null || messages === undefined) {
+    return { forward: false, reason: 'turn origin unavailable' };
+  }
   const user = findTurnStart(messages, reply);
   if (!user) return { forward: false, reason: 'no user message' };
   if (isCrewChat(messageText(user))) return { forward: false, reason: 'crew chat' };

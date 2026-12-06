@@ -733,10 +733,13 @@ match. Question, permission, page and command replies are separate paths and are
 the interactive question/permission cards remain the `question` surface.
 
 `/notify` is lead-only through the same `media-token` as `/media` (query via the guest proxy
-or header on a direct call). It sends `🚀 Started`, `✅ Result` or `❓ Question` followed by the
-text, then any images through `media-out`; image paths and limits are identical to `/media`.
-`requestId` is optional and makes a successful retry idempotent; a failed send is retryable
-with the same id. The CLI wrapper is `scripts/notify.mjs`.
+or header on a direct call) and additionally requires the request's `sessionId` to equal the
+bound lead (`NOTIFY_LEAD_ONLY` otherwise, `NOTIFY_NO_LEAD` with no binding). It sends
+`🚀 Started`, `✅ Result` or `❓ Question` followed by the text, then any images through
+`media-out`; image paths and limits are identical to `/media`. `requestId` is optional and
+stored in the service state, so a successful retry is idempotent across restarts; a failed
+send is retryable with the same id. The CLI wrapper is `scripts/notify.mjs` and reads the lead
+id from `OPENCODE_SESSION_ID` or `--session`.
 
 ## 5. Security
 
@@ -907,7 +910,8 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   system/synthetic and unreadable-history turns suppress; `NO REPLY` and empty replies
   suppress; a queued newer user message does not replace the turn start; duplicate events do
   not send twice; question/permission cards are unchanged. Typed notify: started/result/
-  question labels, images with result, invalid type `400`, requestId dedupe after success,
+  question labels, images with result, invalid type `400`, requestId dedupe after success
+  and after a service restart, lead-session `403`/`409`,
   retry after an error, and lead-token `403` without a token.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and

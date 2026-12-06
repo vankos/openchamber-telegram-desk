@@ -137,6 +137,9 @@ const createHarness = async (dir, {
     async listActiveSessionIds() {
       return new Set();
     },
+    async messages() {
+      return [{ type: 'user', text: 'Real user request' }];
+    },
   };
   const service = createDeskService({
     env: {

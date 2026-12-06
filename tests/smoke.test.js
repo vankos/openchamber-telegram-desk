@@ -168,6 +168,7 @@ const createHarness = async (dataDir, {
       return [{ id: 'ses_seed', title: 'Seed project', parentId: null, directory: '/repo', updatedAt: 900 }];
     },
     async listActiveSessionIds() { return new Set(); },
+    async messages() { return [{ type: 'user', text: 'Real user request' }]; },
   };
   const cc = {
     async workers() { return { workers: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } }; },
@@ -1155,6 +1156,8 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
       'started',
       '--text',
       'CLI started',
+      '--session',
+      'ses_seed',
       '--token-file',
       tokenPath,
     ], {
@@ -1216,12 +1219,23 @@ test('smoke: /notify sends started, result and question types and dedupes', asyn
   const h = await createHarness(dir);
   const route = `/notify?mediaToken=${encodeURIComponent(h.mediaToken)}`;
   try {
+    const noLead = await api(h.port, 'POST', route, { type: 'started', text: 'x', sessionId: 'ses_seed' });
+    assert.equal(noLead.status, 409);
+    assert.equal(noLead.body.code, 'NOTIFY_NO_LEAD');
+
     assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
 
     const denied = await api(h.port, 'POST', '/notify', { type: 'started', text: 'x' });
     assert.equal(denied.status, 403);
 
-    const started = await api(h.port, 'POST', route, { type: 'started', text: 'Picked up' });
+    const missingSession = await api(h.port, 'POST', route, { type: 'started', text: 'x' });
+    assert.equal(missingSession.status, 403);
+    assert.equal(missingSession.body.code, 'NOTIFY_LEAD_ONLY');
+    const outsider = await api(h.port, 'POST', route, { type: 'started', text: 'x', sessionId: 'ses_worker' });
+    assert.equal(outsider.status, 403);
+    assert.equal(outsider.body.code, 'NOTIFY_LEAD_ONLY');
+
+    const started = await api(h.port, 'POST', route, { type: 'started', text: 'Picked up', sessionId: 'ses_seed' });
     assert.equal(started.status, 200);
     assert.equal(started.body.type, 'started');
     assert.ok(h.sent.some((message) => /🚀 Started/.test(message.text) && /Picked up/.test(message.text)));
@@ -1231,6 +1245,7 @@ test('smoke: /notify sends started, result and question types and dedupes', asyn
       text: 'Proof attached',
       images: [first, second],
       requestId: 'notify-result-1',
+      sessionId: 'ses_seed',
     });
     assert.equal(result.status, 200);
     assert.equal(h.media.group.length, 1);
@@ -1243,6 +1258,7 @@ test('smoke: /notify sends started, result and question types and dedupes', asyn
       text: 'Proof attached',
       images: [first, second],
       requestId: 'notify-result-1',
+      sessionId: 'ses_seed',
     });
     assert.equal(duplicate.status, 200);
     assert.equal(duplicate.body.duplicate, true);
@@ -1257,6 +1273,7 @@ test('smoke: /notify sends started, result and question types and dedupes', asyn
       type: 'started',
       text: 'Retry me',
       requestId: 'notify-retry-1',
+      sessionId: 'ses_seed',
     });
     h.telegram.sendMessage = originalSendMessage;
     assert.equal(failed.status, 502);
@@ -1265,20 +1282,54 @@ test('smoke: /notify sends started, result and question types and dedupes', asyn
       type: 'started',
       text: 'Retry me',
       requestId: 'notify-retry-1',
+      sessionId: 'ses_seed',
     });
     assert.equal(retried.status, 200);
     assert.equal(retried.body.duplicate, undefined);
 
-    const question = await api(h.port, 'POST', route, { type: 'question', text: 'Which branch?' });
+    const question = await api(h.port, 'POST', route, { type: 'question', text: 'Which branch?', sessionId: 'ses_seed' });
     assert.equal(question.status, 200);
     assert.ok(h.sent.some((message) => /❓ Question/.test(message.text) && /Which branch\?/.test(message.text)));
 
-    const invalid = await api(h.port, 'POST', route, { type: 'noise', text: 'x' });
+    const invalid = await api(h.port, 'POST', route, { type: 'noise', text: 'x', sessionId: 'ses_seed' });
     assert.equal(invalid.status, 400);
     assert.equal(invalid.body.code, 'NOTIFY_BAD_TYPE');
   } finally {
     await h.service.stop();
     await removeDir(shots);
+    await removeDir(dir);
+  }
+});
+
+test('smoke: /notify requestId dedupe survives a service restart', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-notify-restart-'));
+  const first = await createHarness(dir);
+  try {
+    assert.equal((await api(first.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
+    const sent = await api(first.port, 'POST', `/notify?mediaToken=${encodeURIComponent(first.mediaToken)}`, {
+      type: 'result',
+      text: 'Restart-safe',
+      requestId: 'notify-restart-1',
+      sessionId: 'ses_seed',
+    });
+    assert.equal(sent.status, 200);
+  } finally {
+    await first.service.stop();
+  }
+
+  const second = await createHarness(dir);
+  try {
+    const duplicate = await api(second.port, 'POST', `/notify?mediaToken=${encodeURIComponent(second.mediaToken)}`, {
+      type: 'result',
+      text: 'Restart-safe',
+      requestId: 'notify-restart-1',
+      sessionId: 'ses_seed',
+    });
+    assert.equal(duplicate.status, 200);
+    assert.equal(duplicate.body.duplicate, true);
+    assert.equal(second.sent.length, 0, 'the restarted service does not resend');
+  } finally {
+    await second.service.stop();
     await removeDir(dir);
   }
 });

@@ -35,7 +35,11 @@ const turnFinished = (reply) => {
   return request;
 };
 
-const makeHarness = async ({ notifySetting = 'active', rich = false, opencode = null } = {}) => {
+const makeHarness = async ({
+  notifySetting = 'active',
+  rich = false,
+  opencode = { messages: async () => [{ type: 'user', text: 'Real user request' }] },
+} = {}) => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-events-'));
   let now = 1_000_000;
   const store = new Store({ dir, clock: () => now, logger: silentLogger });
@@ -241,6 +245,26 @@ test('only a turn started by a real user message reaches Telegram', async () => 
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 1, 'a Crew chat failure is suppressed');
+});
+
+test('an unreadable turn origin fails closed', async () => {
+  const h = await makeHarness({
+    notifySetting: 'all',
+    opencode: { messages: async () => { throw Object.assign(new Error('history unavailable'), { code: 'OPENCODE_UNAVAILABLE' }); } },
+  });
+  const request = turnFinished('Done');
+  assert.equal((await h.events.handle(request)).ok, true);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 0);
+  assert.equal(h.store.state.recentEvents.find((event) => event.id === request.event.id).delivery, 'suppressed');
+
+  const none = await makeHarness({ notifySetting: 'all', opencode: null });
+  const noClassifier = turnFinished('Done');
+  assert.equal((await none.events.handle(noClassifier)).ok, true);
+  await settle();
+  await none.outbox.drain();
+  assert.equal(none.sent.length, 0);
 });
 
 test('a duplicate turn-finished event is not forwarded twice', async () => {

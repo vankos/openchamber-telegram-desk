@@ -46,6 +46,7 @@ const defaultState = () => ({
   },
   preferences: { notifyMode: null },
   outbox: [],
+  typedNotifies: {},
   recentEvents: [],
   lastDigestAt: {},
   stats: { events: 0, sent: 0, answers: 0, errors: 0, ignored: 0 },
@@ -259,6 +260,7 @@ class Store {
     state.outbox = state.outbox
       .filter((item) => (item?.attempts ?? 0) < 8 && (item?.createdAt ?? 0) > now - 2 * DAY)
       .slice(-100);
+    pruneByAge(state.typedNotifies, (value) => value?.at ?? 0, now - 10 * 60 * 1000, 200);
     state.recentEvents = state.recentEvents.slice(-40);
     this.touch();
   }
@@ -321,6 +323,18 @@ class Store {
 
   messageRoute(chatId, messageId) {
     return this.state.messages[`${chatId}:${messageId}`] ?? null;
+  }
+
+  getTypedNotify(key) {
+    if (!key) return null;
+    const entry = this.state.typedNotifies[`notify:${key}`];
+    return entry?.result ? entry : null;
+  }
+
+  recordTypedNotify(key, result) {
+    if (!key || !result) return;
+    this.state.typedNotifies[`notify:${key}`] = { at: this.clock(), result };
+    this.touch();
   }
 
   addRef(ref, data) {

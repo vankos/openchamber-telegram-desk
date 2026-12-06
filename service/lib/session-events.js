@@ -76,7 +76,7 @@ const createSessionEvents = ({
   getSettings = () => ({ notifySetting: 'all' }),
   clock = Date.now,
 }) => {
-  const classifier = opencode && typeof opencode.messages === 'function' ? opencode : null;
+  const classifier = opencode;
   const registerRefs = (refs) => {
     for (const { ref, payload } of refs) store.addRef(ref, payload);
   };
@@ -288,7 +288,10 @@ const createSessionEvents = ({
   // started this turn. A configured classifier fails closed: an unreadable
   // history must not leak Crew chat or worker replies into Telegram.
   const allowTurnOrigin = async (request, reply = null) => {
-    if (!classifier) return true;
+    if (!classifier || typeof classifier.messages !== 'function') {
+      markDelivery(request, 'suppressed', 'turn origin unavailable');
+      return false;
+    }
     try {
       const messages = await classifier.messages(request.event.session.id, { limit: 100, timeout: 4_000 });
       const origin = classifyTurn({ messages, reply });

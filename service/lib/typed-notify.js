@@ -31,6 +31,7 @@ const formatTypedText = (type, text) => {
 
 const createTypedNotifier = ({
   media,
+  store = null,
   logger = null,
   clock = Date.now,
 } = {}) => {
@@ -58,7 +59,9 @@ const createTypedNotifier = ({
     if (!normalizedType) throw new TypedNotifyError('type must be started, result or question', 'NOTIFY_BAD_TYPE');
     const key = typeof requestId === 'string' && requestId.trim() ? requestId.trim().slice(0, 200) : null;
     if (key) {
-      const existing = sent.get(key);
+      const existing = typeof store?.getTypedNotify === 'function'
+        ? store.getTypedNotify(key)
+        : sent.get(key);
       if (existing) return { ...existing.result, duplicate: true };
     }
     const body = formatTypedText(normalizedType, text);
@@ -71,10 +74,9 @@ const createTypedNotifier = ({
       roots,
     });
     if (key) {
-      sent.set(key, {
-        at: clock(),
-        result: { type: normalizedType, ...result },
-      });
+      const record = { at: clock(), result: { type: normalizedType, ...result } };
+      if (typeof store?.recordTypedNotify === 'function') store.recordTypedNotify(key, record.result);
+      else sent.set(key, record);
       prune();
       logger?.debug?.('Typed Telegram notify recorded', { type: normalizedType, requestId: key });
     }
