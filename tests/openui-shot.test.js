@@ -54,6 +54,27 @@ test('the CDP client resolves replies, rejects errors and closes pending calls',
   await assert.rejects(hanging, /connection closed/);
 });
 
+test('findBrowser works when a guest service hides ProgramFiles from the environment', () => {
+  const saved = {
+    programFiles: process.env.ProgramFiles,
+    programFilesX86: process.env['ProgramFiles(x86)'],
+    chromePath: process.env.CHROME_PATH,
+  };
+  delete process.env.ProgramFiles;
+  delete process.env['ProgramFiles(x86)'];
+  delete process.env.CHROME_PATH;
+  try {
+    assert.ok(findBrowser(), 'Chrome/Edge must be found from the standard install roots');
+  } finally {
+    if (saved.programFiles === undefined) delete process.env.ProgramFiles;
+    else process.env.ProgramFiles = saved.programFiles;
+    if (saved.programFilesX86 === undefined) delete process.env['ProgramFiles(x86)'];
+    else process.env['ProgramFiles(x86)'] = saved.programFilesX86;
+    if (saved.chromePath === undefined) delete process.env.CHROME_PATH;
+    else process.env.CHROME_PATH = saved.chromePath;
+  }
+});
+
 test('renders an openui block to a 720 CSS px PNG through the system browser', { timeout: 20000 }, async () => {
   assert.ok(findBrowser(), 'Chrome/Edge is required for the render test; set CHROME_PATH if it is not on a default path.');
   const html = renderOpenUiProgram('root = Card("Smoke", [Text("Hello **world**"), Badge("live")]);');

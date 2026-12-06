@@ -19,13 +19,22 @@ const BROWSER_CANDIDATES = () => {
   const env = process.env;
   if (env.CHROME_PATH) return [env.CHROME_PATH];
   if (process.platform === 'win32') {
+    // OpenChamber starts guest services with a sanitized environment that does
+    // not include ProgramFiles/ProgramFiles(x86); fall back to the standard
+    // install roots so Chrome/Edge is still found.
+    const drive = env.SystemDrive || 'C:';
+    const programFiles = env.ProgramFiles || `${drive}\\Program Files`;
+    const programFilesX86 = env['ProgramFiles(x86)'] || `${drive}\\Program Files (x86)`;
+    const localAppData = env.LOCALAPPDATA || path.join(os.homedir(), 'AppData', 'Local');
     return [
-      env.ProgramFiles && path.join(env.ProgramFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      env['ProgramFiles(x86)'] && path.join(env['ProgramFiles(x86)'], 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Google', 'Chrome', 'Application', 'chrome.exe'),
-      env.ProgramFiles && path.join(env.ProgramFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-      env['ProgramFiles(x86)'] && path.join(env['ProgramFiles(x86)'], 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
-    ].filter(Boolean);
+      path.join(programFiles, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(programFilesX86, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(localAppData, 'Google', 'Chrome', 'Application', 'chrome.exe'),
+      path.join(programFiles, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(programFilesX86, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(localAppData, 'Microsoft', 'Edge', 'Application', 'msedge.exe'),
+      path.join(localAppData, 'Chromium', 'Application', 'chrome.exe'),
+    ];
   }
   if (process.platform === 'darwin') {
     return [
