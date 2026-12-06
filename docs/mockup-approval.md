@@ -6,6 +6,37 @@ screenshots first through Telegram Desk's media endpoint, then ask the approval 
 The chat sees the images, then the card; the answer goes back to the lead through the normal
 question path.
 
+## Lead-only token
+
+The host guest-service proxy carries no caller identity, so `/media` requires a secret that
+only the lead is given. Telegram Desk generates it on first start at:
+
+- `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token` (Windows, or
+  `%XDG_CONFIG_HOME%\openchamber\...` when that variable is set)
+- `~/.config/openchamber/guest-data/telegram-desk/media-token` (Linux/macOS)
+- or `<OPENCHAMBER_SERVICE_DATA_DIR>/media-token` when that path is known
+
+The file is created with mode `0600`, contains 32 random bytes as base64url, and is never
+logged. If you prefer a fixed value, save it in **Settings → Integrations → Telegram Desk →
+Lead-only media token** (secret, at least 20 characters, no whitespace); a non-empty setting
+wins over the generated file.
+
+The lead passes the token in one of two ways:
+
+- through the guest-service proxy, as `query.mediaToken` in the envelope (the proxy cannot
+  forward custom headers);
+- on a direct service call, as the `X-Telegram-Desk-Media-Token` header (the service bearer
+  is still required).
+
+When a fixed integration token is used, give `scripts/send-mockup.mjs` a file containing it
+with `--token-file` (or set `TELEGRAM_DESK_MEDIA_TOKEN_FILE`); the generated file no longer
+works. Never put the token in the `/media` JSON body, an answer, a chat message or a log. A
+caller without the token gets `403 MEDIA_LEAD_ONLY`; this is what keeps workers and other
+shells out. The token is a local barrier, not OS isolation: keep the token file path out of worker
+prompts. For a strict setup, use the integration setting instead of the generated file,
+because any process that can read the data folder can read the file. Replace the setting, or
+delete the file and restart the service, to rotate it.
+
 ## Endpoint
 
 `POST /media` on the Telegram Desk service. It targets the primary Telegram chat; when a
@@ -41,8 +72,8 @@ runs before any upload.
 | Caption | 1,024 characters; Telegram's caption limit |
 | Text | 4,096 characters; Telegram's message limit |
 | Source | Absolute local path. No URLs, relative paths or remote files. |
-| Allowed folders | `<OS temp>/opencode`, `<home>/Documents/Projects`, the lead session's directory |
-| Symlinks | Resolved first; the real file must still be inside an allowed folder |
+| Allowed folders | `<OS temp>`, `<OS temp>/opencode`, `<home>/Documents`, the lead session's directory |
+| Symlinks | Resolved first; the real file must still be inside an allowed folder, and a junction root compares by its target |
 
 Larger images are documents on purpose: Telegram's photo upload is limited to 10 MB and
 JPEG/PNG, while a document keeps the full file and its name.
@@ -54,13 +85,25 @@ that bearer: call the service through OpenChamber's local guest-service proxy, w
 the bearer itself. Agent shells normally have `OPENCHAMBER_AGENT_TOOL_URL`; its origin is
 the local app.
 
+The TD checkout ships `scripts/send-mockup.mjs`, which reads the lead-only token file,
+builds the proxy envelope and checks the result. Run it from that checkout; it never prints
+the token.
+
 ```js
 // send-mockup.mjs — run with: node send-mockup.mjs C:\...\one.png C:\...\two.png
+import { readFile } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+
 const app = new URL(process.env.OPENCHAMBER_AGENT_TOOL_URL).origin;
+const tokenPath = process.env.TELEGRAM_DESK_MEDIA_TOKEN_FILE
+  || join(homedir(), '.config', 'openchamber', 'guest-data', 'telegram-desk', 'media-token');
+const mediaToken = (await readFile(tokenPath, 'utf8')).trim();
 const images = process.argv.slice(2);
 const envelopeBody = {
   method: 'POST',
   path: '/media',
+  query: { mediaToken },
   body: JSON.stringify({ images, caption: 'Mockup for approval' }),
 };
 const response = await fetch(`${app}/api/guests/telegram-desk/service/request`, {
@@ -77,6 +120,9 @@ if (envelope.status !== 200 || !result.ok) {
 console.log(`Sent ${result.images.length} image(s) to chat ${result.chatId}`);
 ```
 
+The token is in the proxy envelope's `query`, not in the `/media` JSON body. Do not print
+`mediaToken` or add it to a command line that is logged.
+
 The proxy envelope has `body` as a JSON **string**, not an object. Without
 `OPENCHAMBER_AGENT_TOOL_URL`, derive the app origin from OpenChamber's `desktopLocalPort`
 in `settings.json`, or use the app URL you already have. On a server with an OpenChamber UI
@@ -89,13 +135,14 @@ service port and token; do not invent them:
 ```bash
 curl -X POST "http://127.0.0.1:$OPENCHAMBER_SERVICE_PORT/media" \
   -H "Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN" \
+  -H "X-Telegram-Desk-Media-Token: $TELEGRAM_DESK_MEDIA_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"images":["C:\\work\\app\\artifacts\\mockup.png"],"caption":"Mockup"}'
 ```
 
 The bot token is read from **Settings → Integrations → Telegram Desk → Bot token** by the
-service. It is never accepted in a request body, returned by this endpoint or written to
-logs.
+service. Neither the bot token nor the media token is accepted in a `/media` JSON body,
+returned by this endpoint or written to logs.
 
 ## Approval workflow
 
@@ -103,9 +150,10 @@ logs.
    returns a path inside the project), your own screenshot tool, or an existing mockup file.
    Make sure the path is absolute and inside one of the allowed folders. A project worktree
    is normally the lead session's directory.
-2. **Send the images before the question.**
+2. **Send the images before the question.** Read the lead-only token from the TD data dir
+   first; do not print it. The helper below reads it automatically.
    ```bash
-   node send-mockup.mjs C:\work\app\artifacts\mockup-login.png
+   node scripts/send-mockup.mjs --caption "Login screen" --text "Please approve" C:\work\app\artifacts\mockup-login.png
    ```
    Use `caption` for what the images show and `text` for a short instruction. Do not include
    the approval choice in `text`; the question card carries the buttons.
@@ -117,9 +165,11 @@ logs.
    “The mockup is in the images above…”. The render page will not be delivered; the images
    and this card are the whole approval surface.
 5. **Partial failure.** If the images were sent and only `text` failed, the response is
-   `502` with `partial: true` and the `images[].messageId` values. The visuals are already in
-   the chat; either resend `text` or put the instruction in the question card. Do not resend
-   the same images unless the user asks, because a retry duplicates them.
+   `502` with `partial: true`, the `images[].messageId` values and a `sent` object. The
+   visuals are already in the chat; either resend `text` or put the instruction in the
+   question card. Do not resend the same images unless the user asks, because a retry
+   duplicates them. A text-only request that fails has `partial: false`, no `sent` and
+   `The text message failed…`; nothing was posted.
 
 ## Responses
 
@@ -148,10 +198,12 @@ Success:
 | 200 | — | Images (and optional text) were sent |
 | 400 | `MEDIA_NOT_FOUND`, `MEDIA_OUTSIDE_ROOTS`, `MEDIA_BAD_PATH`, `MEDIA_TOO_MANY`, … | Bad request or invalid file; nothing was sent |
 | 401 | — | Missing or wrong service bearer (direct calls) |
+| 403 | `MEDIA_LEAD_ONLY` | Missing or wrong lead-only media token; nothing was sent |
 | 409 | `MEDIA_NO_CHAT` | No primary Telegram chat is paired |
+| 409 | `MEDIA_FILE_CHANGED` | An image changed after validation; nothing was sent |
 | 413 | `MEDIA_TOO_LARGE`, `MEDIA_TOTAL_TOO_LARGE` | A file is over 50 MB or the request totals over 100 MB |
 | 502 | `MEDIA_TELEGRAM_FAILED` | Telegram refused the upload; `telegram.code`, `telegram.status` and `telegram.retryAfter` are included when known |
-| 502 | `MEDIA_TEXT_FAILED` | Images were sent, the separate text message failed; `partial: true` |
+| 502 | `MEDIA_TEXT_FAILED` | The separate text message failed; `partial: true` only when images were already sent |
 | 503 | `NO_TOKEN` | No bot token in the integration settings |
 | 503 | `MEDIA_UNAVAILABLE` | This build cannot send media |
 
@@ -168,7 +220,7 @@ A file error lists every failed path:
 }
 ```
 
-A partial send:
+A partial send (images first, text failed):
 
 ```json
 {
@@ -178,5 +230,16 @@ A partial send:
   "images": [ { "path": "C:\\...\\mockup.png", "name": "mockup.png", "kind": "photo", "bytes": 184320, "messageId": 501 } ],
   "sent": { "images": [ { "path": "C:\\...\\mockup.png", "name": "mockup.png", "kind": "photo", "bytes": 184320, "messageId": 501 } ], "textMessageId": null },
   "partial": true
+}
+```
+
+A text-only request that failed (nothing was sent):
+
+```json
+{
+  "ok": false,
+  "code": "MEDIA_TEXT_FAILED",
+  "error": "The text message failed: network error",
+  "partial": false
 }
 ```

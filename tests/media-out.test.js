@@ -11,6 +11,7 @@ const { silentLogger } = require('../service/lib/log');
 const {
   MediaError,
   createMediaSender,
+  MAX_DOCUMENT_BYTES,
   MAX_PHOTO_BYTES,
 } = require('../service/lib/media-out');
 
@@ -223,6 +224,28 @@ test('an image over the photo limit is sent as a document', async () => {
   }
 });
 
+test('a file over the document limit is a per-file 413', async () => {
+  const h = await make();
+  try {
+    const file = path.join(h.root, 'huge.png');
+    await fs.writeFile(file, '');
+    await fs.truncate(file, MAX_DOCUMENT_BYTES + 1);
+    await assert.rejects(
+      () => h.sender.send({ chatId: 100, images: [file], roots: [h.root] }),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_TOO_LARGE');
+        assert.equal(error.status, 413);
+        assert.equal(error.images.length, 1);
+        assert.equal(error.images[0].code, 'MEDIA_TOO_LARGE');
+        return true;
+      },
+    );
+    assert.equal(h.calls.photo.length + h.calls.group.length + h.calls.document.length, 0);
+  } finally {
+    await h.cleanup();
+  }
+});
+
 test('more than ten images is refused when preparing the request', async () => {
   const h = await make();
   try {
@@ -270,6 +293,7 @@ test('a Telegram refusal keeps the error code and sends no text', async () => {
         assert.equal(error.status, 502);
         assert.match(error.message, /PHOTO_INVALID_DIMENSIONS/);
         assert.equal(error.telegram.code, 400);
+        assert.equal(error.telegram.status, 400);
         return true;
       },
     );
@@ -312,6 +336,69 @@ test('a text failure after the images reports a partial send', async () => {
       },
     );
     assert.equal(h.store.messageRoute(100, 200).sessionId, 'ses_lead');
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a text-only failure is not reported as a partial image send', async () => {
+  const h = await make();
+  try {
+    const sender = createMediaSender({
+      store: h.store,
+      logger: silentLogger,
+      clock: () => 1_000,
+      telegram: {
+        async sendPhoto() { throw new Error('must not send'); },
+        async sendDocument() { throw new Error('must not send'); },
+        async sendMediaGroup() { throw new Error('must not send'); },
+        async sendMessage() {
+          throw Object.assign(new Error('network down'), { transient: true });
+        },
+      },
+    });
+    await assert.rejects(
+      () => sender.send({ chatId: 100, text: 'Approve?', roots: [h.root] }),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_TEXT_FAILED');
+        assert.equal(error.status, 502);
+        assert.equal(error.partial, false);
+        assert.equal(error.sent, null);
+        assert.equal(error.images, null);
+        assert.doesNotMatch(error.message, /images were sent/i);
+        return true;
+      },
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a file that disappears after validation is a 409, not a Telegram 502', async () => {
+  const h = await make();
+  try {
+    const file = await h.write('race.png');
+    const sender = createMediaSender({
+      store: h.store,
+      logger: silentLogger,
+      clock: () => 1_000,
+      telegram: {
+        async sendPhoto() {
+          throw Object.assign(new Error('ENOENT: no such file'), { code: 'ENOENT' });
+        },
+        async sendDocument() { throw new Error('must not send'); },
+        async sendMediaGroup() { throw new Error('must not send'); },
+        async sendMessage() { throw new Error('must not send'); },
+      },
+    });
+    await assert.rejects(
+      () => sender.send({ chatId: 100, images: [file], roots: [h.root] }),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_FILE_CHANGED');
+        assert.equal(error.status, 409);
+        return true;
+      },
+    );
   } finally {
     await h.cleanup();
   }

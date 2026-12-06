@@ -11,7 +11,7 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 Status: v1.16.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 318 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 328 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -84,13 +84,15 @@ requested.
   Projects folder or the lead's own directory; https URLs are accepted. Missing or invalid
   embeds stay as one short “image not sent” line and never fail the turn.
 - **Mockup images before an approval card.** `POST /media` lets the lead send 1–10 local
-  screenshots to the bound Telegram chat before asking a question. JPEG/PNG up to 10 MB go
-  as photos (2–10 as one album); larger images and other files go as documents (up to 50 MB
-  each). `caption` rides on the first image, `text` follows as a separate message, and a
-  failed file stops the request before anything is sent. Question pages and render pages
-  themselves are not delivered to Telegram, so the lead sends the images first and then
-  asks the approval question. See
-  [`docs/mockup-approval.md`](docs/mockup-approval.md) for the lead workflow.
+  screenshots to the bound Telegram chat before asking a question. It requires a lead-only
+  token generated in the TD data folder (or a fixed secret in the integration settings), so
+  other workers and shells get `403`. JPEG/PNG up to 10 MB go as photos (2–10 as one album);
+  larger images and other files go as documents (up to 50 MB each). `caption` rides on the
+  first image, `text` follows as a separate message, and a failed file stops the request
+  before anything is sent. Local files may live in `%TEMP%`, `%TEMP%\opencode`,
+  `Documents`, or the lead session's folder. Question pages and render pages themselves are
+  not delivered to Telegram, so the lead sends the images first and then asks the approval
+  question. See [`docs/mockup-approval.md`](docs/mockup-approval.md) for the lead workflow.
 - **Work view.** `/status` and `/sessions` show what is in progress, not only the lead:
   every Crew worker with its current task, queued tasks and last update, plus other
   busy/waiting OpenCode sessions with IDs. The bound lead is one small header line.
@@ -161,6 +163,12 @@ requested.
    - Optionally set **Turn notifications** to `all` (default), `active` or `off`, and leave
      **Wake lead on Crew task completion** on (the default) so the lead is prompted when
      Crew work finishes.
+   - The **Lead-only media token** is generated at
+     `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token` on first
+     start. Leave the setting empty to use that file; paste a fixed value (at least 20
+     characters, no whitespace) to override it. Workers that call `/media` without the
+     token get `403`. The token is never returned by `/status`, logged or written into a
+     media request body.
 5. Open the **Telegram Desk** rail panel. Once the service reads the token it shows the bot
    username and “connected”.
 6. Click **Create pairing code**, then send `/start CODE` (for example
@@ -550,6 +558,10 @@ are forwarded as `[custom emoji]` and never answer automatically.
 - The bot token is never returned by `/status`, never stored in `state.json`, and is
   redacted from logs together with bearer values. Its storage is OpenChamber's:
   `guest-auth.json` in the OpenChamber config folder holds it in plain text (see above).
+- `/media` also requires a lead-only media token. It is the secret **Lead-only media token**
+  integration setting when set, otherwise `<service data dir>/media-token` generated with 32
+  random bytes and mode 0600. A request without it gets `403`; the token is never in a
+  `/media` body, a response or a log. This is a local token barrier, not OS isolation.
 - Only allowlisted user or chat IDs are processed. Unknown non-`/start` commands are ignored.
 - Pairing is private-chat only, one code at a time, 10-minute TTL, one use, and rate
   limited per chat.
@@ -579,7 +591,8 @@ and permissions, the paired IDs, notification preference, the Crew notice waterm
 (`crewNotices.cursor` and notified task ids), the lead binding
 (`leadSessionId`, title, `setAt`, and the pause left by a removed lead), menu refs and prompt
 bindings, the reaction dedupe keys, recent event metadata and the outbox. It contains no
-token and no full transcript.
+token and no full transcript. The lead-only media token is a separate `media-token` file
+with mode 0600 in the same data folder.
 Menu refs and prompts are pruned when their TTL ends; an old button then answers “expired”.
 
 After a service or OpenChamber restart the offset resumes, existing buttons keep working,
@@ -643,7 +656,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (318 tests)
+npm test          # node:test unit + smoke tests (328 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
@@ -661,7 +674,8 @@ panel/src/main.mjs    panel source (SDK host bridge)
 panel/main.js         built classic IIFE
 service/main.js       service entry
 service/app.js        loopback HTTP server, poller, settings
-service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox, media
+service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox, media, media auth
+scripts/send-mockup.mjs  lead helper for POST /media (reads the token file)
 tests/                unit and loopback smoke tests
 docs/design.md        architecture, data model, security, Mermaid flows
 docs/smoke-test.md    real-bot checklist

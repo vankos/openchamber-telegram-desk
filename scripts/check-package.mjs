@@ -30,6 +30,7 @@ check(manifest.contributes?.service?.provides?.includes('opencode') === true, 's
 check(manifest.contributes?.sessionControl?.answers === true, 'sessionControl.answers is required');
 check(manifest.contributes?.sessionEvents?.content === true, 'sessionEvents.content is required');
 check(manifest.contributes?.integration?.settings?.some((field) => field.id === 'bot-token' && field.secret === true), 'a secret bot-token setting is required');
+check(manifest.contributes?.integration?.settings?.some((field) => field.id === 'media-token' && field.secret === true), 'a secret media-token setting is required');
 
 const required = [
   'icon.svg',

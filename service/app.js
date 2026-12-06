@@ -15,7 +15,8 @@ const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
 const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
 const { createMediaSender, MediaError } = require('./lib/media-out');
-const { allowedImageRoots } = require('./lib/reply-media');
+const { createMediaAuth } = require('./lib/media-auth');
+const { allowedMediaRoots } = require('./lib/reply-media');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
 const { probeLeadPresence } = require('./lib/lead-validation');
@@ -97,6 +98,7 @@ const createDeskService = ({
   }
 
   const store = new Store({ dir: dataDir, clock, logger: log });
+  const mediaAuth = createMediaAuth({ dataDir, logger: log });
   const host = hostOverride ?? createHostClient({
     callbackUrl: env.OPENCHAMBER_HOST_CALLBACK_URL,
     token: serviceToken,
@@ -505,10 +507,27 @@ const createDeskService = ({
     return { status: 200, body: { ok: true, status: getStatus() } };
   };
 
+  const requestMediaToken = (req, url) => {
+    const header = req.headers['x-telegram-desk-media-token'];
+    if (typeof header === 'string' && header.trim()) return header.trim();
+    const query = url.searchParams.get('mediaToken');
+    return typeof query === 'string' ? query.trim() : '';
+  };
+
   // A lead's mockup approval cannot show OpenChamber's question page in Telegram.
   // The lead posts screenshots here first, then asks the approval question; the
   // images and the card arrive in the bound chat in that order.
-  const handleMedia = async (body) => {
+  const handleMedia = async (body, providedToken = '') => {
+    if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
+      return {
+        status: 403,
+        body: {
+          ok: false,
+          code: 'MEDIA_LEAD_ONLY',
+          error: 'Lead-only media token is required. Use the Media token integration setting or the media-token file in the Telegram Desk data folder.',
+        },
+      };
+    }
     if (!settings.botToken) {
       return {
         status: 503,
@@ -543,7 +562,7 @@ const createDeskService = ({
         text: body?.text,
         sessionId: lead.sessionId ?? null,
         sessionTitle: lead.title ?? null,
-        roots: allowedImageRoots({ sessionDirectory: directory }),
+        roots: allowedMediaRoots({ sessionDirectory: directory }),
       });
       await store.flush();
       return { status: 200, body: { ok: true, chatId, ...sent } };
@@ -565,7 +584,7 @@ const createDeskService = ({
             error: safeError(error).message ?? 'Media send failed.',
             ...(Array.isArray(error.images) ? { images: error.images } : {}),
             ...(error.sent ? { sent: error.sent } : {}),
-            ...(error.partial ? { partial: true } : {}),
+            ...(error.code === 'MEDIA_TEXT_FAILED' ? { partial: error.partial === true } : {}),
             ...(error.telegram ? { telegram: error.telegram } : {}),
           },
         };
@@ -759,7 +778,7 @@ const createDeskService = ({
         sendJson(res, 400, { ok: false, error: 'invalid json' });
         return;
       }
-      const result = await handleMedia(body);
+      const result = await handleMedia(body, requestMediaToken(req, url));
       sendJson(res, result.status, result.body);
       return;
     }
@@ -1133,6 +1152,7 @@ const createDeskService = ({
 
   const start = async () => {
     await store.load();
+    await mediaAuth.load();
     // A sidecar URL saved from the panel outlives a restart; apply it before the
     // HTTP route can answer so status and voice notes agree.
     if (store.state.voiceSttUrl && typeof voice?.setSidecarUrl === 'function') {
@@ -1230,6 +1250,7 @@ const createDeskService = ({
     cc,
     crewNotices,
     media,
+    mediaAuth,
     getBotInfo: () => botInfo,
   };
 };

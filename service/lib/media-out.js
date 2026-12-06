@@ -233,11 +233,12 @@ const prepareRequest = async ({ images, caption, text, roots }) => {
     items.push(inspected.item);
   }
   if (failures.length) {
+    const tooLarge = failures.some((failure) => failure.code === 'MEDIA_TOO_LARGE');
     throw new MediaError(
       failures.length === 1
         ? `Image not sent: ${failures[0].error}`
         : `${failures.length} images could not be sent.`,
-      { code: failures[0].code, status: 400, images: failures },
+      { code: failures[0].code, status: tooLarge ? 413 : 400, images: failures },
     );
   }
   if (totalBytes > MAX_TOTAL_BYTES) {
@@ -265,13 +266,23 @@ const wrappedTelegramError = (error) => {
     status: noToken ? 503 : 502,
     cause: error,
   });
+  const status = Number(error?.status ?? (Number.isInteger(error?.code) ? error.code : 0)) || null;
   wrapped.telegram = {
     code: error?.code ?? null,
-    status: error?.status ?? null,
+    status,
     transient: error?.transient === true,
     retryAfter: error?.retryAfter ?? null,
   };
   return wrapped;
+};
+
+const filesystemSendError = (error) => {
+  if (typeof error?.code !== 'string') return null;
+  if (!['ENOENT', 'EACCES', 'EPERM', 'EISDIR', 'ENOTDIR'].includes(error.code)) return null;
+  return new MediaError(
+    'An image changed after it was validated; nothing was sent.',
+    { code: 'MEDIA_FILE_CHANGED', status: 409, cause: error },
+  );
 };
 
 const createMediaSender = ({
@@ -350,7 +361,7 @@ const createMediaSender = ({
         });
       }
     } catch (error) {
-      throw wrappedTelegramError(error);
+      throw filesystemSendError(error) ?? wrappedTelegramError(error);
     }
 
     const list = Array.isArray(messages) ? messages : [];
@@ -376,14 +387,18 @@ const createMediaSender = ({
         if (textMessageId === null && Number.isSafeInteger(message?.message_id)) textMessageId = message.message_id;
       } catch (error) {
         const detail = safeError(error);
+        const partial = sentImages.length > 0;
+        const reason = detail.description ?? detail.message ?? 'send failed';
         throw new MediaError(
-          `The images were sent, but the text message failed: ${detail.description ?? detail.message ?? 'send failed'}`,
+          partial
+            ? `The images were sent, but the text message failed: ${reason}`
+            : `The text message failed: ${reason}`,
           {
             code: 'MEDIA_TEXT_FAILED',
             status: 502,
-            images: sentImages,
-            sent: { images: sentImages, textMessageId: null },
-            partial: sentImages.length > 0,
+            images: partial ? sentImages : null,
+            sent: partial ? { images: sentImages, textMessageId: null } : null,
+            partial,
             cause: error,
           },
         );

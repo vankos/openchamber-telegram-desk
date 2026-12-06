@@ -41,9 +41,32 @@ const allowedImageRoots = ({ sessionDirectory = null } = {}) => {
   return [...new Set(roots.map(realOrResolve))];
 };
 
+/**
+ * The lead's media endpoint is wider than a reply embed: mockup captures often
+ * land in the raw temp folder or anywhere under Documents, not only Projects.
+ * A filesystem root is never added. Paths are resolved first, so a junction
+ * root and its target compare as the same folder.
+ */
+const allowedMediaRoots = ({ sessionDirectory = null, tempDir = os.tmpdir(), homeDir = os.homedir() } = {}) => {
+  const roots = [
+    path.join(tempDir, 'opencode'),
+    tempDir,
+    path.join(homeDir, 'Documents'),
+  ];
+  if (typeof sessionDirectory === 'string' && sessionDirectory.trim() && path.isAbsolute(sessionDirectory)) {
+    roots.push(sessionDirectory);
+  }
+  return [...new Set(roots
+    .map(realOrResolve)
+    .filter((root) => path.dirname(root) !== root))];
+};
+
 const isInside = (file, root) => {
   const relative = path.relative(root, file);
-  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+  if (!relative || path.isAbsolute(relative)) return false;
+  // Only the parent directory itself is outside; a child named "..proof" is
+  // still inside the root.
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`);
 };
 
 const imageKind = (file) => {
@@ -186,6 +209,7 @@ const extractReplyMedia = (reply, { roots = allowedImageRoots() } = {}) => {
 module.exports = {
   extractReplyMedia,
   allowedImageRoots,
+  allowedMediaRoots,
   MAX_IMAGE_BYTES,
   CAPTION_LIMIT,
   MAX_URL_CHARS,

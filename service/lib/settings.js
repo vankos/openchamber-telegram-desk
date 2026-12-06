@@ -1,6 +1,7 @@
 'use strict';
 
 const { parseAllowlist } = require('./allowlist');
+const { validToken: validMediaToken } = require('./media-auth');
 
 const BOT_TOKEN_PATTERN = /^\d{6,}:[A-Za-z0-9_-]{20,}$/;
 const NOTIFY_MODES = new Set(['all', 'active', 'off']);
@@ -14,6 +15,7 @@ const normalizeSettings = (raw = {}) => {
     botToken: BOT_TOKEN_PATTERN.test(token) ? token : null,
     tokenPresent: Boolean(token),
     tokenLooksValid: BOT_TOKEN_PATTERN.test(token),
+    mediaToken: validMediaToken(raw['media-token']),
     settingsAllowlist: allowlist.ids,
     invalidAllowlist: allowlist.invalid,
     notifySetting,

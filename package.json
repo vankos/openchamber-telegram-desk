@@ -59,6 +59,11 @@
             "label": "Allowed Telegram user/chat IDs (comma-separated)"
           },
           {
+            "id": "media-token",
+            "label": "Lead-only media token for POST /media (optional; empty uses the generated file)",
+            "secret": true
+          },
+          {
             "id": "notify",
             "label": "Turn notifications: all, active, or off (default all)"
           }

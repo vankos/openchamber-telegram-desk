@@ -22,6 +22,7 @@ test('the packaged manifest parses', () => {
   assert.ok(manifest.contributes.sessionEvents.events.includes('session-deleted'));
   assert.ok(manifest.contributes.sessionEvents.events.includes('session-archived'));
   assert.equal(manifest.contributes.integration.settings.find((field) => field.id === 'bot-token').secret, true);
+  assert.equal(manifest.contributes.integration.settings.find((field) => field.id === 'media-token').secret, true);
 });
 
 test('all files the host checks at install exist', () => {

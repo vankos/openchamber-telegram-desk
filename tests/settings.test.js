@@ -33,6 +33,14 @@ test('marks malformed tokens without exposing them', () => {
   assert.equal(settings.tokenLooksValid, false);
 });
 
+test('normalizes the lead-only media token and rejects weak values', () => {
+  const token = 'a'.repeat(32);
+  assert.equal(normalizeSettings({ 'media-token': ` ${token} ` }).mediaToken, token);
+  assert.equal(normalizeSettings({ 'media-token': 'short' }).mediaToken, null);
+  assert.equal(normalizeSettings({ 'media-token': 'has a space inside the token' }).mediaToken, null);
+  assert.equal(normalizeSettings({}).mediaToken, null);
+});
+
 test('maskToken shows only the numeric bot id', () => {
   assert.equal(maskToken(TOKEN), '123456:…');
   assert.equal(maskToken(''), '');

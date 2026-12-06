@@ -107,36 +107,33 @@ If the agent opens an answerable page:
 
 ### Mockup images before an approval card
 
-1. Bind a Telegram lead. Capture or copy two PNG mockups into
-   `%TEMP%\opencode\mockup-*.png` (or the lead's project folder).
-2. Call the media endpoint through the app guest-service proxy, as in
-   `docs/mockup-approval.md`:
-   ```js
-   const app = new URL(process.env.OPENCHAMBER_AGENT_TOOL_URL).origin;
-   const body = JSON.stringify({ images: ['C:\\...\\one.png', 'C:\\...\\two.png'], caption: 'Mockup' });
-   const response = await fetch(`${app}/api/guests/telegram-desk/service/request`, {
-     method: 'POST',
-     headers: { 'content-type': 'application/json' },
-     body: JSON.stringify({ method: 'POST', path: '/media', body }),
-   });
-   console.log(await response.text());
-   ```
-3. Expected: the two images arrive as one album in the primary chat, `Mockup` is the caption
-   on the first item, and the JSON answer has `ok: true` and two `messageId` values. Reply to
-   either album item; expected: the reply reaches the lead.
-4. Now ask the agent's approval question. Expected: the question card arrives after the
+1. Bind a Telegram lead. Confirm TD generated
+   `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token`; do not print it.
+   Capture two PNG mockups: one in raw `%TEMP%`, one in `%TEMP%\opencode`.
+2. Call the media endpoint with `node scripts/send-mockup.mjs`, or through the guest-service
+   proxy with `query.mediaToken`, as in `docs/mockup-approval.md`.
+3. Call `/media` through the proxy **without** the token. Expected: `403`, code
+   `MEDIA_LEAD_ONLY`, and no Telegram message. This is the worker path.
+4. Expected for step 2: the two images arrive as one album in the primary chat, `Mockup` is
+   the caption on the first item, and the JSON answer has `ok: true` and two `messageId`
+   values. Reply to either album item; expected: the reply reaches the lead.
+5. Now ask the agent's approval question. Expected: the question card arrives after the
    images; the images stay above it.
-5. Repeat with one image; expected: `sendPhoto` (not a group). Repeat with ten; expected: one
-   album with ten items.
-6. Repeat with a missing path, a path outside the temp opencode / Projects / lead folder, and
+6. Repeat with one image; expected: `sendPhoto` (not a group). Repeat with ten; expected: one
+   album with ten items. Repeat with a file under `Documents`; expected: accepted.
+7. Repeat with a missing path, a path outside raw temp / Documents / the lead folder, and
    eleven images. Expected: `400`, a list of the failed paths where relevant, and no new
    Telegram message.
-7. Repeat with a PNG over 10 MB. Expected: the image arrives as a document file, and the
-   response `images[0].kind` is `document`.
-8. Clear the bot token in the integration settings and call again. Expected: `503` with
-   `code: "NO_TOKEN"` and no Telegram call. Restore the token.
-9. Send `text` without `caption`; expected: the images (if any) arrive first, then one text
-   message. Send both; expected: the caption on the first image and the text after it.
+8. Repeat with a PNG over 10 MB. Expected: the image arrives as a document file, and the
+   response `images[0].kind` is `document`. Repeat with a file over 50 MB; expected: `413`,
+   code `MEDIA_TOO_LARGE`, nothing sent.
+9. Clear the bot token in the integration settings and call again with a valid media token.
+   Expected: `503` with `code: "NO_TOKEN"` and no Telegram call. Restore the token.
+10. Save a fixed **Lead-only media token** in the integration settings. Expected: the old
+    generated file token gets `403`, the setting value works. Clear the setting and restart;
+    expected: the generated file token works again.
+11. Send `text` without `caption`; expected: the images (if any) arrive first, then one text
+    message. Send both; expected: the caption on the first image and the text after it.
 
 ### Reply context
 

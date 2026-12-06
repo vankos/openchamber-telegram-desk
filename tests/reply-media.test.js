@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const {
   allowedImageRoots,
+  allowedMediaRoots,
   extractReplyMedia,
   MAX_IMAGE_BYTES,
 } = require('../service/lib/reply-media');
@@ -141,6 +142,55 @@ test('a filesystem root is never added as a session root', () => {
   const driveRoot = path.parse(os.homedir()).root;
   const roots = allowedImageRoots({ sessionDirectory: driveRoot });
   assert.equal(roots.includes(path.resolve(driveRoot)), false);
+});
+
+test('media roots cover raw temp, temp opencode, Documents and the lead folder', () => {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-media-temp-'));
+  const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-media-home-'));
+  const opencode = path.join(tempDir, 'opencode');
+  const documents = path.join(homeDir, 'Documents');
+  const session = path.join(homeDir, 'worktree');
+  fs.mkdirSync(opencode);
+  fs.mkdirSync(documents);
+  fs.mkdirSync(session);
+  try {
+    const roots = allowedMediaRoots({ tempDir, homeDir, sessionDirectory: session });
+    assert.ok(roots.includes(fs.realpathSync(tempDir)));
+    assert.ok(roots.includes(fs.realpathSync(opencode)));
+    assert.ok(roots.includes(fs.realpathSync(documents)));
+    assert.ok(roots.includes(fs.realpathSync(session)));
+    assert.equal(roots.includes(path.parse(tempDir).root), false);
+  } finally {
+    fs.rmSync(tempDir, { recursive: true, force: true });
+    fs.rmSync(homeDir, { recursive: true, force: true });
+  }
+});
+
+test('a junction root compares by its target', { skip: process.platform !== 'win32' }, () => {
+  const target = fs.mkdtempSync(path.join(os.tmpdir(), 'td-media-junction-target-'));
+  const parent = fs.mkdtempSync(path.join(os.tmpdir(), 'td-media-junction-parent-'));
+  const link = path.join(parent, 'linked');
+  try {
+    const file = writePng(target, 'junction.png');
+    fs.symlinkSync(target, link, 'junction');
+    const roots = allowedMediaRoots({ sessionDirectory: link });
+    const result = extractReplyMedia(`![proof](${file})`, { roots });
+    assert.equal(result.images.length, 1);
+  } finally {
+    fs.rmSync(parent, { recursive: true, force: true });
+    fs.rmSync(target, { recursive: true, force: true });
+  }
+});
+
+test('a child whose name starts with two dots is still inside the root', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'td-media-dots-'));
+  try {
+    const file = writePng(dir, '..proof.png');
+    const result = extractReplyMedia(`![proof](${file})`, { roots: [fs.realpathSync(dir)] });
+    assert.equal(result.images.length, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('text without image embeds is returned unchanged', () => {

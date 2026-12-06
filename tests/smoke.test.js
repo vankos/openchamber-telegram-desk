@@ -78,7 +78,7 @@ const permissionEvent = () => ({
   },
 });
 
-const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN } = {}) => {
+const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN, allowlist = '100' } = {}) => {
   let hostStatus = status;
   const logs = [];
   const stream = { write: (line) => logs.push(line) };
@@ -123,7 +123,7 @@ const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN } = {}
   const host = {
     available: true,
     async readSettings() {
-      return { 'bot-token': botToken, allowlist: '100', notify: 'active' };
+      return { 'bot-token': botToken, allowlist, notify: 'active' };
     },
     async needsConfiguration() { return { saved: true }; },
     sessions: {
@@ -163,8 +163,9 @@ const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN } = {}
   const { port } = await service.start();
   await service.refreshSettings({ force: true });
   await settle(20);
+  const mediaToken = (await fs.readFile(path.join(dataDir, 'media-token'), 'utf8')).trim();
   return {
-    service, port, sent, edits, callbackAnswers, hostCalls, logs, telegram, host, media,
+    service, port, sent, edits, callbackAnswers, hostCalls, logs, telegram, host, media, mediaToken,
     setHostStatus: (value) => { hostStatus = value; },
     getHostStatus: () => hostStatus,
   };
@@ -817,6 +818,9 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
   const second = path.join(shots, 'two.png');
   await fs.writeFile(first, png);
   await fs.writeFile(second, png);
+  const rawDir = await fs.mkdtemp(path.join(os.tmpdir(), 'td-media-raw-'));
+  const raw = path.join(rawDir, 'raw.png');
+  await fs.writeFile(raw, png);
   const h = await createHarness(dir);
   try {
     assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
@@ -825,7 +829,14 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     const unauthorized = await api(h.port, 'POST', '/media', { images: [first] }, '');
     assert.equal(unauthorized.status, 401);
 
-    const sent = await api(h.port, 'POST', '/media', {
+    // A worker can reach the guest proxy but does not have the lead's media token.
+    const worker = await api(h.port, 'POST', '/media', { images: [first] });
+    assert.equal(worker.status, 403);
+    assert.equal(worker.body.code, 'MEDIA_LEAD_ONLY');
+    assert.equal(h.media.photo.length + h.media.group.length, 0);
+
+    const mediaRoute = `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`;
+    const sent = await api(h.port, 'POST', mediaRoute, {
       images: [first, second],
       caption: 'Mockup for approval',
     });
@@ -835,14 +846,62 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(h.media.group[0].photos.length, 2);
     assert.equal(h.media.group[0].caption, 'Mockup for approval');
     assert.equal(sent.body.images.length, 2);
+    assert.ok(!JSON.stringify(sent.body).includes(h.mediaToken), 'the media token is not in a response');
     assert.equal(h.service.store.messageRoute(100, sent.body.images[0].messageId).sessionId, 'ses_seed');
     assert.equal(h.service.store.messageRoute(100, sent.body.images[1].messageId).sessionId, 'ses_seed');
-    assert.ok(!h.logs.join('\n').includes(TOKEN), 'the bot token never reaches the media logs');
 
-    const missing = await api(h.port, 'POST', '/media', { images: [path.join(shots, 'gone.png')] });
+    const rawSent = await api(h.port, 'POST', mediaRoute, { images: [raw], caption: 'Raw temp' });
+    assert.equal(rawSent.status, 200);
+    assert.equal(h.media.photo.length, 1);
+    assert.equal(h.media.photo[0].photo.path, await fs.realpath(raw));
+
+    // A reply to an album item goes back to the lead as a normal session message.
+    const replyTo = sent.body.images[0].messageId;
+    await h.service.handleTelegramUpdate({
+      update_id: 900,
+      message: {
+        message_id: 901,
+        from: { id: 100, is_bot: false },
+        chat: { id: 100, type: 'private' },
+        text: 'Looks good, approve it',
+        reply_to_message: {
+          message_id: replyTo,
+          from: { id: 1, is_bot: true, username: 'desk_bot' },
+        },
+      },
+    });
+    assert.ok(h.hostCalls.some((call) => call[0] === 'send'
+      && call[1] === 'ses_seed'
+      && /Looks good, approve it/.test(call[2])));
+
+    const status = await api(h.port, 'GET', '/status');
+    assert.ok(!JSON.stringify(status.body).includes(h.mediaToken), 'the media token is not in /status');
+    assert.ok(!h.logs.join('\n').includes(TOKEN), 'the bot token never reaches the media logs');
+    assert.ok(!h.logs.join('\n').includes(h.mediaToken), 'the media token never reaches the logs');
+
+    const missing = await api(h.port, 'POST', mediaRoute, { images: [path.join(shots, 'gone.png')] });
     assert.equal(missing.status, 400);
     assert.equal(missing.body.code, 'MEDIA_NOT_FOUND');
     assert.equal(h.media.group.length, 1, 'a bad path sends nothing');
+
+    const huge = path.join(shots, 'huge.png');
+    await fs.writeFile(huge, '');
+    await fs.truncate(huge, 50 * 1024 * 1024 + 1);
+    const tooLarge = await api(h.port, 'POST', mediaRoute, { images: [huge] });
+    assert.equal(tooLarge.status, 413);
+    assert.equal(tooLarge.body.code, 'MEDIA_TOO_LARGE');
+    assert.equal(h.media.group.length, 1, 'an oversized file sends nothing');
+
+    const originalSendMessage = h.telegram.sendMessage;
+    h.telegram.sendMessage = async () => {
+      throw Object.assign(new Error('network down'), { transient: true });
+    };
+    const textFail = await api(h.port, 'POST', mediaRoute, { text: 'TEXT_ONLY_FAIL' });
+    h.telegram.sendMessage = originalSendMessage;
+    assert.equal(textFail.status, 502);
+    assert.equal(textFail.body.code, 'MEDIA_TEXT_FAILED');
+    assert.equal(textFail.body.partial, false);
+    assert.equal(textFail.body.sent, undefined);
   } finally {
     await h.service.stop();
   }
@@ -850,13 +909,25 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
   const noTokenDir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-no-token-'));
   const noToken = await createHarness(noTokenDir, { botToken: '' });
   try {
-    const response = await api(noToken.port, 'POST', '/media', { images: [first] });
+    const response = await api(noToken.port, 'POST', `/media?mediaToken=${encodeURIComponent(noToken.mediaToken)}`, { images: [first] });
     assert.equal(response.status, 503);
     assert.equal(response.body.ok, false);
     assert.equal(response.body.code, 'NO_TOKEN');
   } finally {
     await noToken.service.stop();
     await fs.rm(noTokenDir, { recursive: true, force: true });
+  }
+
+  const noChatDir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-no-chat-'));
+  const noChat = await createHarness(noChatDir, { allowlist: '' });
+  try {
+    const response = await api(noChat.port, 'POST', `/media?mediaToken=${encodeURIComponent(noChat.mediaToken)}`, { images: [first] });
+    assert.equal(response.status, 409);
+    assert.equal(response.body.code, 'MEDIA_NO_CHAT');
+  } finally {
+    await noChat.service.stop();
+    await fs.rm(noChatDir, { recursive: true, force: true });
+    await fs.rm(rawDir, { recursive: true, force: true });
     await fs.rm(shots, { recursive: true, force: true });
     await fs.rm(dir, { recursive: true, force: true });
   }
