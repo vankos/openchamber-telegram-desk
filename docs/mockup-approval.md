@@ -8,21 +8,24 @@ question path.
 
 ## Lead-only token
 
-The host guest-service proxy carries no caller identity, so `/media` requires a secret that
-only the lead is given. Telegram Desk generates it on first start at:
+The host guest-service proxy carries no caller identity, so `/media` requires a shared
+secret the lead is told. It is a barrier, not identity: a same-user worker with shell access
+can read the file or setting (see **Security boundary** below). Telegram Desk generates it on
+first start at:
 
 - `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token` (Windows, or
   `%XDG_CONFIG_HOME%\openchamber\...` when that variable is set)
 - `~/.config/openchamber/guest-data/telegram-desk/media-token` (Linux/macOS)
 - or `<OPENCHAMBER_SERVICE_DATA_DIR>/media-token` when that path is known
 
-The file is created with mode `0600`, contains 32 random bytes as base64url, and is never
-logged. If you prefer a fixed value, save it in **Settings → Integrations → Telegram Desk →
-Lead-only media token** (secret, at least 20 characters, no whitespace); a non-empty setting
-wins over the generated file. A value that is too short or contains whitespace is ignored
-with a warning in the service log, and `/status` reports
-`media.tokenSetting: { present: true, valid: false }` while the generated file remains the
-source.
+The file is created with mode `0600` (on Windows this is advisory; the file inherits the
+user-profile ACL), contains 32 random bytes as base64url, and is never logged. If you prefer
+a fixed value, save it in **Settings → Integrations → Telegram Desk →
+Lead-only media token**. A valid setting (20–200 characters, no whitespace) wins over the
+generated file. An empty setting means the file. A non-empty invalid setting (too short, too
+long, whitespace-only or containing whitespace) is ignored with one warning in the service
+log; `/status` reports `media.tokenSetting: { present: true, valid: false }`, and the
+generated file remains the source.
 
 The lead passes the token in one of two ways:
 
@@ -46,9 +49,10 @@ media token is a shared secret and a barrier, not an identity:
 
 - A worker with shell access under the same OS user can read the fixed setting (if it can
   read OpenChamber's settings) or the generated file, and then send.
-- The boundary is worker isolation and policy: do not give workers the token file path or
-  the setting, keep approval work on the lead, and use the fixed integration setting rather
-  than the generated file for a stricter setup.
+- The boundary is worker isolation and policy: keep the token out of worker prompts and
+  approval work on the lead. A fixed setting only relocates the secret to OpenChamber's
+  `guest-auth.json`, which is also plain text and readable by the same user; it is not a hard
+  boundary.
 - For a hard boundary, isolate workers at the OS/account level; this token cannot replace
   that.
 - Within this limitation the token is still useful: it is never logged, never in the
@@ -79,9 +83,9 @@ photo still reaches the lead.
 
 The request is all-or-nothing before the first Telegram call: one missing, unreadable,
 oversized or out-of-root file returns an error and sends nothing. Validation of all paths
-runs before any upload. The accepted bytes are snapshotted, then size/mtime/ctime/inode are
-re-checked immediately before sending; a file that changes is `409 MEDIA_FILE_CHANGED` and
-nothing is sent.
+runs before any upload. The accepted bytes are snapshotted, then size/mtime/ctime/inode and
+a SHA-256 of the file are re-checked immediately before sending; a file that changes is
+`409 MEDIA_FILE_CHANGED` and nothing is sent.
 
 ### Limits and file handling
 

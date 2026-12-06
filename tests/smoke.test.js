@@ -87,6 +87,7 @@ const createHarness = async (dataDir, {
   botToken = TOKEN,
   allowlist = '100',
   mediaTokenSetting = null,
+  mediaBeforeSend = null,
 } = {}) => {
   let hostStatus = status;
   const logs = [];
@@ -173,6 +174,7 @@ const createHarness = async (dataDir, {
     opencodeOverride: opencode,
     telegramOverride: telegram,
     ccOverride: cc,
+    mediaBeforeSend,
   });
   const { port } = await service.start();
   await service.refreshSettings({ force: true });
@@ -849,6 +851,16 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(worker.body.code, 'MEDIA_LEAD_ONLY');
     assert.equal(h.media.photo.length + h.media.group.length, 0);
 
+    const malformed = await fetch(`http://127.0.0.1:${h.port}/media`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${SERVICE_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: '{not json',
+    });
+    assert.equal(malformed.status, 403, 'auth is checked before the body is parsed');
+
     const mediaRoute = `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`;
     const sent = await api(h.port, 'POST', mediaRoute, {
       images: [first, second],
@@ -947,16 +959,55 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
   }
 });
 
+test('smoke: /media returns 409 when a file changes after validation', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-race-'));
+  const root = path.join(os.tmpdir(), 'opencode');
+  await fs.mkdir(root, { recursive: true });
+  const shots = await fs.mkdtemp(path.join(root, 'td-media-race-'));
+  const file = path.join(shots, 'race.png');
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  await fs.writeFile(file, png);
+  let changed = false;
+  const h = await createHarness(dir, {
+    mediaBeforeSend: async () => {
+      changed = true;
+      await fs.writeFile(file, Buffer.concat([png, png]));
+    },
+  });
+  try {
+    assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
+    const response = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`, {
+      images: [file],
+    });
+    assert.equal(changed, true);
+    assert.equal(response.status, 409);
+    assert.equal(response.body.code, 'MEDIA_FILE_CHANGED');
+    assert.equal(h.media.photo.length, 0);
+    assert.equal(h.media.group.length, 0);
+    assert.equal(h.media.document.length, 0);
+  } finally {
+    await h.service.stop();
+    await fs.rm(shots, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
 test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope', async () => {
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-send-mockup-'));
   const root = path.join(os.tmpdir(), 'opencode');
   await fs.mkdir(root, { recursive: true });
   const shots = await fs.mkdtemp(path.join(root, 'td-send-mockup-'));
-  const file = path.join(shots, 'one.png');
-  await fs.writeFile(file, Buffer.from(
+  const first = path.join(shots, 'one.png');
+  const second = path.join(shots, 'two.png');
+  const png = Buffer.from(
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     'base64',
-  ));
+  );
+  await fs.writeFile(first, png);
+  await fs.writeFile(second, png);
   const h = await createHarness(dir);
   let proxy;
   try {
@@ -998,7 +1049,8 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
       'Proxy mockup',
       '--text',
       'Please approve',
-      file,
+      first,
+      second,
     ], {
       env: {
         ...process.env,
@@ -1007,12 +1059,15 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
       },
       timeout: 20_000,
     });
-    assert.match(stdout, /Sent 1 image\(s\)/);
+    assert.match(stdout, /Sent 2 image\(s\)/);
     assert.doesNotMatch(stdout + stderr, new RegExp(h.mediaToken));
-    assert.equal(h.media.photo.length, 1);
-    assert.equal(h.media.photo[0].caption, 'Proxy mockup');
+    assert.equal(h.media.photo.length, 0);
+    assert.equal(h.media.group.length, 1);
+    assert.equal(h.media.group[0].photos.length, 2);
+    assert.equal(h.media.group[0].caption, 'Proxy mockup');
     assert.ok(h.sent.some((message) => message.text === 'Please approve'));
     assert.equal(h.service.store.messageRoute(100, 701).sessionId, 'ses_seed');
+    assert.equal(h.service.store.messageRoute(100, 702).sessionId, 'ses_seed');
   } finally {
     if (proxy) await new Promise((resolve) => proxy.close(resolve));
     await h.service.stop();
@@ -1031,12 +1086,12 @@ test('smoke: an invalid media-token setting warns and falls back to the generate
     'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
     'base64',
   ));
-  const h = await createHarness(dir, { mediaTokenSetting: 'short' });
+  const h = await createHarness(dir, { mediaTokenSetting: '   ' });
   try {
     const status = await api(h.port, 'GET', '/status');
     assert.equal(status.body.media.tokenSource, 'file');
     assert.deepEqual(status.body.media.tokenSetting, { present: true, valid: false });
-    assert.match(h.logs.join('\n'), /too short or contains whitespace/);
+    assert.match(h.logs.join('\n'), /too short, too long or contains whitespace/);
     const sent = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`, { images: [file] });
     assert.equal(sent.status, 200);
     assert.equal(h.media.photo.length, 1);

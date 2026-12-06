@@ -1,5 +1,6 @@
 'use strict';
 
+const crypto = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 
@@ -198,13 +199,16 @@ const mediaFileChangedError = () => new MediaError(
  */
 const assertUnchanged = async (items = []) => {
   for (const item of items) {
+    let buffer;
     let after;
     try {
+      buffer = await fs.readFile(item.path);
       after = await fs.stat(item.path);
     } catch {
       throw mediaFileChangedError();
     }
-    if (!sameFileStat(item.stat, after)) throw mediaFileChangedError();
+    const digest = crypto.createHash('sha256').update(buffer).digest('hex');
+    if (!sameFileStat(item.stat, after) || digest !== item.hash) throw mediaFileChangedError();
   }
 };
 
@@ -302,6 +306,7 @@ const prepareRequest = async ({ images, caption, text, roots }) => {
       throw mediaFileChangedError();
     }
     item.buffer = buffer;
+    item.hash = crypto.createHash('sha256').update(buffer).digest('hex');
   }
   return {
     images: items,
@@ -346,6 +351,7 @@ const createMediaSender = ({
   store,
   logger = null,
   clock = Date.now,
+  beforeSend = null,
 } = {}) => {
   const record = (chatId, message, { sessionId, sessionTitle }) => {
     const messageId = message?.message_id;
@@ -379,6 +385,9 @@ const createMediaSender = ({
     }
 
     const plan = await prepareRequest({ images, caption, text, roots });
+    // Integration tests inject a file change here to prove the send path
+    // returns 409; production leaves this null.
+    if (typeof beforeSend === 'function') await beforeSend(plan);
     await assertUnchanged(plan.images);
     const captionHtml = plan.caption ? escapeHtml(plan.caption) : null;
     const media = plan.images.map((item) => ({

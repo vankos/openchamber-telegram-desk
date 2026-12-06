@@ -8,10 +8,10 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
 **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.16.1. The design and the SDK constraints are in
+Status: v1.16.2. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 331 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 332 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -562,14 +562,15 @@ are forwarded as `[custom emoji]` and never answer automatically.
   redacted from logs together with bearer values. Its storage is OpenChamber's:
   `guest-auth.json` in the OpenChamber config folder holds it in plain text (see above).
 - `/media` also requires a lead-only media token. It is the secret **Lead-only media token**
-  integration setting when set, otherwise `<service data dir>/media-token` generated with 32
-  random bytes and mode 0600. A request without it gets `403`; the token is never in a
+  integration setting when valid, otherwise `<service data dir>/media-token` generated with
+  32 random bytes and mode 0600. A request without it gets `403`; the token is never in a
   `/media` body, a response or a log.
 - **Residual risk:** that token is a shared secret, not caller identity. The guest proxy and
   the agent-tool endpoint do not give Telegram Desk a verifiable caller session, so a worker
   with shell access under the same OS user can read the setting or token file and send. The
-  boundary is worker isolation/policy; use the fixed setting and keep it out of worker
-  prompts. For a hard boundary, isolate workers at the OS/account level.
+  boundary is worker isolation/policy; keep it out of worker prompts and approval work on the
+  lead. A fixed setting relocates the secret to `guest-auth.json` (also plain text), not a
+  hard boundary. For a hard boundary, isolate workers at the OS/account level.
 - Only allowlisted user or chat IDs are processed. Unknown non-`/start` commands are ignored.
 - Pairing is private-chat only, one code at a time, 10-minute TTL, one use, and rate
   limited per chat.
@@ -664,7 +665,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (331 tests)
+npm test          # node:test unit + smoke tests (332 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

@@ -692,8 +692,8 @@ The send is direct, not through the outbox: the caller gets Telegram's result an
 ordering with the following question card is deterministic. A bad path is rejected before
 the first upload, so a request never sends half an album because one file was missing. The
 accepted bytes are snapshotted at validation; the service re-stats size, mtime, ctime and
-inode immediately before sending, and a change is `409 MEDIA_FILE_CHANGED`, not a generic
-Telegram failure or a 200 with stale bytes. After a successful album, each returned message id is recorded with the
+inode and re-hashes the file immediately before sending, and a change is
+`409 MEDIA_FILE_CHANGED`, not a generic Telegram failure or a 200 with stale bytes. After a successful album, each returned message id is recorded with the
 lead session, so a reply to any photo still reaches the lead. If the optional text message
 fails after the images, the response is `502 MEDIA_TEXT_FAILED` with `partial: true` and the
 image ids; after a text-only request it is `partial: false` with no `sent` object. Photos
@@ -727,8 +727,9 @@ over the 10 MB photo limit. Captions and text are plain, HTML-escaped, capped at
   and a missing/wrong token is `403 MEDIA_LEAD_ONLY`. The host guest proxy and the agent-tool
   endpoint expose no verifiable caller session, so this is a shared-secret barrier, not
   identity or OS isolation: a worker with same-user shell access can read the file or the
-  setting and send. The boundary is worker isolation/policy; the file path is not given to
-  workers and the fixed setting is the stricter option.
+  setting and send. The boundary is worker isolation/policy; the token is not proactively
+  shared, and a fixed setting relocates the secret to OpenChamber's `guest-auth.json` (also
+  plain text), not a hard boundary.
 - **Media paths.** `/media` accepts absolute local files only, resolves symlinks and
   junctions, and requires the real file to stay inside the raw temp folder, the temp opencode
   folder, `Documents` or the lead session's directory. A filesystem root is never added. It
@@ -853,13 +854,14 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   `MEDIA_TELEGRAM_FAILED` with `telegram.status`; a text failure after the images is
   `MEDIA_TEXT_FAILED` with `partial: true`, while a text-only failure is `partial: false`
   with no `sent`; a file changed after validation is `409 MEDIA_FILE_CHANGED` after a
-  re-stat, and the accepted bytes are snapshotted; a missing media token is
-  `403 MEDIA_LEAD_ONLY`; a short or whitespace setting warns and is reported in
-  `/status.media` while the file remains the source; a missing bot token is `NO_TOKEN`; raw
-  temp, temp/opencode, Documents and the lead folder are allowed roots; the route is
-  bearer-protected and a reply to a sent image reaches the lead. The `send-mockup.mjs` e2e
-  test runs through a fake host-proxy envelope and checks the script, query token, album
-  delivery and text follow-up.
+  re-stat and SHA-256 re-check, and the accepted bytes are snapshotted; a missing media token is
+  `403 MEDIA_LEAD_ONLY`; a short, too-long, whitespace-only or whitespace-containing setting
+  warns and is reported in `/status.media` while the file remains the source; a missing bot
+  token is `NO_TOKEN`; raw temp, temp/opencode, Documents and the lead folder are allowed
+  roots; the route is bearer-protected and a reply to a sent image reaches the lead. The
+  `send-mockup.mjs` e2e test sends two images through a fake host-proxy envelope and checks
+  `sendMediaGroup` album delivery, the caption on the first item, the text follow-up and both
+  message routes.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

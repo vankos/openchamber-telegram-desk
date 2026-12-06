@@ -88,6 +88,7 @@ const createDeskService = ({
   voiceOverride = null,
   photoOverride = null,
   mediaOverride = null,
+  mediaBeforeSend = null,
   crewNoticesOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
@@ -143,6 +144,7 @@ const createDeskService = ({
     store,
     logger: log,
     clock,
+    beforeSend: mediaBeforeSend,
   });
   const appUrl = cc.appBases?.[0]
     ?? (env.TELEGRAM_DESK_APP_URL || env.OPENCHAMBER_APP_URL || null);
@@ -332,7 +334,7 @@ const createDeskService = ({
         settingsReady = true;
         if (next.mediaTokenInvalid && !mediaTokenWarning) {
           mediaTokenWarning = true;
-          log.warn('The lead-only media token setting is too short or contains whitespace; using the generated media-token file');
+          log.warn('The lead-only media token setting is too short, too long or contains whitespace; using the generated media-token file');
         } else if (!next.mediaTokenInvalid) {
           mediaTokenWarning = false;
         }
@@ -535,16 +537,18 @@ const createDeskService = ({
   // A lead's mockup approval cannot show OpenChamber's question page in Telegram.
   // The lead posts screenshots here first, then asks the approval question; the
   // images and the card arrive in the bound chat in that order.
+  const mediaAuthDenied = () => ({
+    status: 403,
+    body: {
+      ok: false,
+      code: 'MEDIA_LEAD_ONLY',
+      error: 'Lead-only media token is required. Use the Media token integration setting or the media-token file in the Telegram Desk data folder.',
+    },
+  });
+
   const handleMedia = async (body, providedToken = '') => {
     if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
-      return {
-        status: 403,
-        body: {
-          ok: false,
-          code: 'MEDIA_LEAD_ONLY',
-          error: 'Lead-only media token is required. Use the Media token integration setting or the media-token file in the Telegram Desk data folder.',
-        },
-      };
+      return mediaAuthDenied();
     }
     if (!settings.botToken) {
       return {
@@ -791,12 +795,19 @@ const createDeskService = ({
       return;
     }
     if (pathname === '/media' && method === 'POST') {
+      const providedToken = requestMediaToken(req, url);
+      // Authenticate before reading a potentially large or malformed body.
+      if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
+        const denied = mediaAuthDenied();
+        sendJson(res, denied.status, denied.body);
+        return;
+      }
       const body = parseJson(await readBody(req));
       if (!body) {
         sendJson(res, 400, { ok: false, error: 'invalid json' });
         return;
       }
-      const result = await handleMedia(body, requestMediaToken(req, url));
+      const result = await handleMedia(body, providedToken);
       sendJson(res, result.status, result.body);
       return;
     }

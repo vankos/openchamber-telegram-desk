@@ -11,15 +11,15 @@ const normalizeSettings = (raw = {}) => {
   const allowlist = parseAllowlist(raw.allowlist ?? '');
   const notifyRaw = String(raw.notify ?? '').trim().toLowerCase();
   const notifySetting = NOTIFY_MODES.has(notifyRaw) ? notifyRaw : 'all';
-  const mediaTokenRaw = typeof raw['media-token'] === 'string' ? raw['media-token'].trim() : '';
-  const mediaToken = validMediaToken(mediaTokenRaw);
+  const mediaTokenInput = typeof raw['media-token'] === 'string' ? raw['media-token'] : '';
+  const mediaToken = validMediaToken(mediaTokenInput);
   return {
     botToken: BOT_TOKEN_PATTERN.test(token) ? token : null,
     tokenPresent: Boolean(token),
     tokenLooksValid: BOT_TOKEN_PATTERN.test(token),
     mediaToken,
-    mediaTokenPresent: Boolean(mediaTokenRaw),
-    mediaTokenInvalid: Boolean(mediaTokenRaw) && !mediaToken,
+    mediaTokenPresent: mediaTokenInput.length > 0,
+    mediaTokenInvalid: mediaTokenInput.length > 0 && !mediaToken,
     settingsAllowlist: allowlist.ids,
     invalidAllowlist: allowlist.invalid,
     notifySetting,

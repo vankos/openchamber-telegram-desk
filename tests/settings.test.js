@@ -49,6 +49,11 @@ test('normalizes the lead-only media token and reports weak values', () => {
   assert.equal(spaced.mediaToken, null);
   assert.equal(spaced.mediaTokenInvalid, true);
 
+  const whitespace = normalizeSettings({ 'media-token': '   ' });
+  assert.equal(whitespace.mediaToken, null);
+  assert.equal(whitespace.mediaTokenPresent, true);
+  assert.equal(whitespace.mediaTokenInvalid, true);
+
   const absent = normalizeSettings({});
   assert.equal(absent.mediaToken, null);
   assert.equal(absent.mediaTokenPresent, false);
