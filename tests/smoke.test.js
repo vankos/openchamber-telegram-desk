@@ -78,7 +78,7 @@ const permissionEvent = () => ({
   },
 });
 
-const createHarness = async (dataDir, { status = 'idle' } = {}) => {
+const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN } = {}) => {
   let hostStatus = status;
   const logs = [];
   const stream = { write: (line) => logs.push(line) };
@@ -87,6 +87,8 @@ const createHarness = async (dataDir, { status = 'idle' } = {}) => {
   const edits = [];
   const callbackAnswers = [];
   const hostCalls = [];
+  const media = { photo: [], group: [], document: [] };
+  let mediaId = 700;
   const telegram = {
     token: TOKEN,
     setToken() {},
@@ -96,6 +98,23 @@ const createHarness = async (dataDir, { status = 'idle' } = {}) => {
       sent.push(payload);
       return { message_id: 500 + sent.length };
     },
+    async sendPhoto(payload) {
+      media.photo.push(payload);
+      mediaId += 1;
+      return { message_id: mediaId };
+    },
+    async sendDocument(payload) {
+      media.document.push(payload);
+      mediaId += 1;
+      return { message_id: mediaId };
+    },
+    async sendMediaGroup(payload) {
+      media.group.push(payload);
+      return payload.photos.map(() => {
+        mediaId += 1;
+        return { message_id: mediaId };
+      });
+    },
     async editMessageText(payload) { edits.push(payload); return true; },
     async editMessageReplyMarkup() { return true; },
     async answerCallbackQuery(payload) { callbackAnswers.push(payload); return true; },
@@ -104,7 +123,7 @@ const createHarness = async (dataDir, { status = 'idle' } = {}) => {
   const host = {
     available: true,
     async readSettings() {
-      return { 'bot-token': TOKEN, allowlist: '100', notify: 'active' };
+      return { 'bot-token': botToken, allowlist: '100', notify: 'active' };
     },
     async needsConfiguration() { return { saved: true }; },
     sessions: {
@@ -145,7 +164,7 @@ const createHarness = async (dataDir, { status = 'idle' } = {}) => {
   await service.refreshSettings({ force: true });
   await settle(20);
   return {
-    service, port, sent, edits, callbackAnswers, hostCalls, logs, telegram, host,
+    service, port, sent, edits, callbackAnswers, hostCalls, logs, telegram, host, media,
     setHostStatus: (value) => { hostStatus = value; },
     getHostStatus: () => hostStatus,
   };
@@ -782,5 +801,63 @@ test('smoke: session-deleted leaves /sessions, closes cards and keeps replies cl
     assert.equal(h.hostCalls.filter((call) => call[0] === 'send').length, 0);
   } finally {
     await h.service.stop();
+  }
+});
+
+test('smoke: /media sends mockup images to the primary chat and reports a missing token', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-'));
+  const root = path.join(os.tmpdir(), 'opencode');
+  await fs.mkdir(root, { recursive: true });
+  const shots = await fs.mkdtemp(path.join(root, 'td-media-'));
+  const png = Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  );
+  const first = path.join(shots, 'one.png');
+  const second = path.join(shots, 'two.png');
+  await fs.writeFile(first, png);
+  await fs.writeFile(second, png);
+  const h = await createHarness(dir);
+  try {
+    assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
+    assert.equal(h.service.store.state.sessionRegistry.ses_seed.directory, '/repo');
+
+    const unauthorized = await api(h.port, 'POST', '/media', { images: [first] }, '');
+    assert.equal(unauthorized.status, 401);
+
+    const sent = await api(h.port, 'POST', '/media', {
+      images: [first, second],
+      caption: 'Mockup for approval',
+    });
+    assert.equal(sent.status, 200);
+    assert.equal(sent.body.ok, true);
+    assert.equal(h.media.group.length, 1);
+    assert.equal(h.media.group[0].photos.length, 2);
+    assert.equal(h.media.group[0].caption, 'Mockup for approval');
+    assert.equal(sent.body.images.length, 2);
+    assert.equal(h.service.store.messageRoute(100, sent.body.images[0].messageId).sessionId, 'ses_seed');
+    assert.equal(h.service.store.messageRoute(100, sent.body.images[1].messageId).sessionId, 'ses_seed');
+    assert.ok(!h.logs.join('\n').includes(TOKEN), 'the bot token never reaches the media logs');
+
+    const missing = await api(h.port, 'POST', '/media', { images: [path.join(shots, 'gone.png')] });
+    assert.equal(missing.status, 400);
+    assert.equal(missing.body.code, 'MEDIA_NOT_FOUND');
+    assert.equal(h.media.group.length, 1, 'a bad path sends nothing');
+  } finally {
+    await h.service.stop();
+  }
+
+  const noTokenDir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-no-token-'));
+  const noToken = await createHarness(noTokenDir, { botToken: '' });
+  try {
+    const response = await api(noToken.port, 'POST', '/media', { images: [first] });
+    assert.equal(response.status, 503);
+    assert.equal(response.body.ok, false);
+    assert.equal(response.body.code, 'NO_TOKEN');
+  } finally {
+    await noToken.service.stop();
+    await fs.rm(noTokenDir, { recursive: true, force: true });
+    await fs.rm(shots, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
   }
 });

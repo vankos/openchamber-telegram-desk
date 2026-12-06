@@ -173,7 +173,10 @@ const createTelegramClient = ({
     const media = [];
     for (let index = 0; index < photos.length; index += 1) {
       const photo = photos[index];
-      const item = { type: 'photo', media: photo.kind === 'url' ? photo.url : `attach://photo_${index}` };
+      const item = {
+        type: photo.asDocument ? 'document' : 'photo',
+        media: photo.kind === 'url' ? photo.url : `attach://photo_${index}`,
+      };
       if (index === 0 && (plainCaption ? captionPlain : caption)) {
         item.caption = plainCaption ? captionPlain : caption;
         if (!plainCaption) item.parse_mode = 'HTML';
@@ -185,6 +188,27 @@ const createTelegramClient = ({
       }
     }
     form.set('media', JSON.stringify(media));
+    if (disableNotification) form.set('disable_notification', 'true');
+    if (replyToMessageId) {
+      form.set('reply_parameters', JSON.stringify({ message_id: replyToMessageId, allow_sending_without_reply: true }));
+    }
+    return form;
+  };
+
+  const documentForm = async ({ chatId, document, caption, captionPlain, replyToMessageId, disableNotification, plainCaption }) => {
+    const form = new FormData();
+    form.set('chat_id', String(chatId));
+    if (document.kind === 'url') {
+      form.set('document', document.url);
+    } else {
+      const data = await fsp.readFile(document.path);
+      form.set('document', new Blob([data], { type: document.mime || 'application/octet-stream' }), document.name || 'document');
+    }
+    const text = plainCaption ? captionPlain : caption;
+    if (text) {
+      form.set('caption', text);
+      if (!plainCaption) form.set('parse_mode', 'HTML');
+    }
     if (disableNotification) form.set('disable_notification', 'true');
     if (replyToMessageId) {
       form.set('reply_parameters', JSON.stringify({ message_id: replyToMessageId, allow_sending_without_reply: true }));
@@ -260,6 +284,30 @@ const createTelegramClient = ({
         return postForm('sendPhoto', await build(true));
       }
     },
+    async sendDocument({
+      chatId,
+      document,
+      caption = null,
+      captionPlain = null,
+      replyToMessageId = null,
+      disableNotification = false,
+    }) {
+      const build = (plainCaption) => documentForm({
+        chatId,
+        document,
+        caption,
+        captionPlain,
+        replyToMessageId,
+        disableNotification,
+        plainCaption,
+      });
+      try {
+        return await postForm('sendDocument', await build(false), { timeoutMs: 120_000 });
+      } catch (error) {
+        if (!captionPlain || !shouldFallbackToPlain(error)) throw error;
+        return postForm('sendDocument', await build(true), { timeoutMs: 120_000 });
+      }
+    },
     async sendMediaGroup({
       chatId,
       photos = [],
@@ -278,10 +326,10 @@ const createTelegramClient = ({
         plainCaption,
       });
       try {
-        return await postForm('sendMediaGroup', await build(false));
+        return await postForm('sendMediaGroup', await build(false), { timeoutMs: 120_000 });
       } catch (error) {
         if (!captionPlain || !shouldFallbackToPlain(error)) throw error;
-        return postForm('sendMediaGroup', await build(true));
+        return postForm('sendMediaGroup', await build(true), { timeoutMs: 120_000 });
       }
     },
     async sendRichMessage({

@@ -8,9 +8,10 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
 **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.15.4. The design and the SDK constraints are in
+Status: v1.16.0. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
-[`docs/smoke-test.md`](docs/smoke-test.md). The suite has 304 tests.
+[`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 318 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -82,6 +83,14 @@ requested.
   otherwise. Local files are limited to 10 MB JPEG/PNG under the temp opencode folder, the
   Projects folder or the lead's own directory; https URLs are accepted. Missing or invalid
   embeds stay as one short “image not sent” line and never fail the turn.
+- **Mockup images before an approval card.** `POST /media` lets the lead send 1–10 local
+  screenshots to the bound Telegram chat before asking a question. JPEG/PNG up to 10 MB go
+  as photos (2–10 as one album); larger images and other files go as documents (up to 50 MB
+  each). `caption` rides on the first image, `text` follows as a separate message, and a
+  failed file stops the request before anything is sent. Question pages and render pages
+  themselves are not delivered to Telegram, so the lead sends the images first and then
+  asks the approval question. See
+  [`docs/mockup-approval.md`](docs/mockup-approval.md) for the lead workflow.
 - **Work view.** `/status` and `/sessions` show what is in progress, not only the lead:
   every Crew worker with its current task, queued tasks and last update, plus other
   busy/waiting OpenCode sessions with IDs. The bound lead is one small header line.
@@ -634,7 +643,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (304 tests)
+npm test          # node:test unit + smoke tests (318 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
@@ -652,7 +661,7 @@ panel/src/main.mjs    panel source (SDK host bridge)
 panel/main.js         built classic IIFE
 service/main.js       service entry
 service/app.js        loopback HTTP server, poller, settings
-service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox
+service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox, media
 tests/                unit and loopback smoke tests
 docs/design.md        architecture, data model, security, Mermaid flows
 docs/smoke-test.md    real-bot checklist

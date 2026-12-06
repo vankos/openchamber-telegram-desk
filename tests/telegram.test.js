@@ -421,6 +421,55 @@ test('sendMediaGroup attaches local photos and puts the caption on the first ite
   }
 });
 
+test('sendDocument uploads a local file as multipart with the caption', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-document-'));
+  const file = path.join(dir, 'mockup.pdf');
+  fs.writeFileSync(file, Buffer.from('%PDF-1.4 test'));
+  try {
+    const { client, calls } = makeClient(async () => jsonResponse({ ok: true, result: { message_id: 19 } }));
+    const sent = await client.sendDocument({
+      chatId: 5,
+      document: { kind: 'path', path: file, name: 'mockup.pdf', mime: 'application/pdf' },
+      caption: '<b>Mockup</b>',
+      captionPlain: 'Mockup',
+    });
+    assert.equal(sent.message_id, 19);
+    const form = calls[0].options.body;
+    assert.ok(form instanceof FormData);
+    assert.equal(form.get('document') instanceof Blob, true);
+    assert.equal(form.get('caption'), '<b>Mockup</b>');
+    assert.equal(form.get('parse_mode'), 'HTML');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sendMediaGroup marks a document item when asDocument is set', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-album-document-'));
+  const first = path.join(dir, 'one.png');
+  const second = path.join(dir, 'two.pdf');
+  fs.writeFileSync(first, PNG);
+  fs.writeFileSync(second, Buffer.from('%PDF-1.4 test'));
+  try {
+    const { client, calls } = makeClient(async () => jsonResponse({
+      ok: true,
+      result: [{ message_id: 21 }, { message_id: 22 }],
+    }));
+    await client.sendMediaGroup({
+      chatId: 5,
+      photos: [
+        { kind: 'path', path: first, name: 'one.png', mime: 'image/png' },
+        { kind: 'path', path: second, name: 'two.pdf', mime: 'application/pdf', asDocument: true },
+      ],
+    });
+    const media = JSON.parse(calls[0].options.body.get('media'));
+    assert.equal(media[0].type, 'photo');
+    assert.equal(media[1].type, 'document');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('a 429 on a photo upload stays transient with retry_after', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'telegram-photo-429-'));
   const file = path.join(dir, 'proof.png');

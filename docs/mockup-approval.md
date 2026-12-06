@@ -1,0 +1,182 @@
+# Mockup approval images
+
+Telegram cannot open an OpenChamber question page or a render page. When the lead asks for
+mockup approval from Telegram, the question card arrives but the visual does not. Send the
+screenshots first through Telegram Desk's media endpoint, then ask the approval question.
+The chat sees the images, then the card; the answer goes back to the lead through the normal
+question path.
+
+## Endpoint
+
+`POST /media` on the Telegram Desk service. It targets the primary Telegram chat; when a
+lead is bound, every sent message id is recorded with the lead session, so replying to a
+photo still reaches the lead.
+
+```json
+{
+  "images": ["C:\\work\\app\\artifacts\\mockup-login.png"],
+  "caption": "Login screen, desktop and mobile",
+  "text": "Please approve the layout."
+}
+```
+
+| Field | Required | Meaning |
+|---|---|---|
+| `images` | no, unless `text` is absent | 1–10 absolute local paths. All must be valid or nothing is sent. |
+| `caption` | no | Up to 1,024 characters, attached to the first image. Plain text, HTML-escaped. |
+| `text` | no | Up to 4,096 characters, sent as one separate message after the images. Plain text. |
+
+The request is all-or-nothing before the first Telegram call: one missing, unreadable,
+oversized or out-of-root file returns an error and sends nothing. Validation of all paths
+runs before any upload.
+
+### Limits and file handling
+
+| Item | Rule |
+|---|---|
+| Images per request | 1–10; use several requests for a larger set |
+| Photo | JPEG/PNG up to 10 MB: `sendPhoto` (one) or `sendMediaGroup` (2–10) |
+| Document | Anything else, or a JPEG/PNG over 10 MB, up to 50 MB: `sendDocument`, or a document item in the group |
+| Total upload | 100 MB per request |
+| Caption | 1,024 characters; Telegram's caption limit |
+| Text | 4,096 characters; Telegram's message limit |
+| Source | Absolute local path. No URLs, relative paths or remote files. |
+| Allowed folders | `<OS temp>/opencode`, `<home>/Documents/Projects`, the lead session's directory |
+| Symlinks | Resolved first; the real file must still be inside an allowed folder |
+
+Larger images are documents on purpose: Telegram's photo upload is limited to 10 MB and
+JPEG/PNG, while a document keeps the full file and its name.
+
+## How the lead calls it
+
+The service is loopback-only and requires its own bearer. An agent session should not need
+that bearer: call the service through OpenChamber's local guest-service proxy, which adds
+the bearer itself. Agent shells normally have `OPENCHAMBER_AGENT_TOOL_URL`; its origin is
+the local app.
+
+```js
+// send-mockup.mjs — run with: node send-mockup.mjs C:\...\one.png C:\...\two.png
+const app = new URL(process.env.OPENCHAMBER_AGENT_TOOL_URL).origin;
+const images = process.argv.slice(2);
+const envelopeBody = {
+  method: 'POST',
+  path: '/media',
+  body: JSON.stringify({ images, caption: 'Mockup for approval' }),
+};
+const response = await fetch(`${app}/api/guests/telegram-desk/service/request`, {
+  method: 'POST',
+  headers: { 'content-type': 'application/json' },
+  body: JSON.stringify(envelopeBody),
+});
+const envelope = await response.json();
+const result = JSON.parse(envelope.body ?? '{}');
+if (envelope.status !== 200 || !result.ok) {
+  console.error(result);
+  process.exit(1);
+}
+console.log(`Sent ${result.images.length} image(s) to chat ${result.chatId}`);
+```
+
+The proxy envelope has `body` as a JSON **string**, not an object. Without
+`OPENCHAMBER_AGENT_TOOL_URL`, derive the app origin from OpenChamber's `desktopLocalPort`
+in `settings.json`, or use the app URL you already have. On a server with an OpenChamber UI
+password, make the proxy call as an authenticated app client; the host still adds the
+Telegram Desk service bearer, so the agent still never handles either token.
+
+A direct call is possible only inside the service's own environment, because it needs the
+service port and token; do not invent them:
+
+```bash
+curl -X POST "http://127.0.0.1:$OPENCHAMBER_SERVICE_PORT/media" \
+  -H "Authorization: Bearer $OPENCHAMBER_SERVICE_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"images":["C:\\work\\app\\artifacts\\mockup.png"],"caption":"Mockup"}'
+```
+
+The bot token is read from **Settings → Integrations → Telegram Desk → Bot token** by the
+service. It is never accepted in a request body, returned by this endpoint or written to
+logs.
+
+## Approval workflow
+
+1. **Capture the visual.** Use OpenChamber's `openchamber_web` → `browser.capture` (it
+   returns a path inside the project), your own screenshot tool, or an existing mockup file.
+   Make sure the path is absolute and inside one of the allowed folders. A project worktree
+   is normally the lead session's directory.
+2. **Send the images before the question.**
+   ```bash
+   node send-mockup.mjs C:\work\app\artifacts\mockup-login.png
+   ```
+   Use `caption` for what the images show and `text` for a short instruction. Do not include
+   the approval choice in `text`; the question card carries the buttons.
+3. **Check the answer.** Only ask for approval when `ok` is `true`. If the response is
+   `ok: false`, fix the path or size and retry; do not post an approval card whose images the
+   user cannot see.
+4. **Ask the approval question.** Use the normal question tool with one clear choice field
+   (for example `Approve` / `Request changes`), and make the card text stand on its own:
+   “The mockup is in the images above…”. The render page will not be delivered; the images
+   and this card are the whole approval surface.
+5. **Partial failure.** If the images were sent and only `text` failed, the response is
+   `502` with `partial: true` and the `images[].messageId` values. The visuals are already in
+   the chat; either resend `text` or put the instruction in the question card. Do not resend
+   the same images unless the user asks, because a retry duplicates them.
+
+## Responses
+
+Success:
+
+```json
+{
+  "ok": true,
+  "chatId": 123456789,
+  "images": [
+    {
+      "path": "C:\\work\\app\\artifacts\\mockup-login.png",
+      "name": "mockup-login.png",
+      "kind": "photo",
+      "bytes": 184320,
+      "messageId": 501
+    }
+  ],
+  "textMessageId": 502,
+  "bytes": 184320
+}
+```
+
+| Status | Code | Meaning |
+|---|---|---|
+| 200 | — | Images (and optional text) were sent |
+| 400 | `MEDIA_NOT_FOUND`, `MEDIA_OUTSIDE_ROOTS`, `MEDIA_BAD_PATH`, `MEDIA_TOO_MANY`, … | Bad request or invalid file; nothing was sent |
+| 401 | — | Missing or wrong service bearer (direct calls) |
+| 409 | `MEDIA_NO_CHAT` | No primary Telegram chat is paired |
+| 413 | `MEDIA_TOO_LARGE`, `MEDIA_TOTAL_TOO_LARGE` | A file is over 50 MB or the request totals over 100 MB |
+| 502 | `MEDIA_TELEGRAM_FAILED` | Telegram refused the upload; `telegram.code`, `telegram.status` and `telegram.retryAfter` are included when known |
+| 502 | `MEDIA_TEXT_FAILED` | Images were sent, the separate text message failed; `partial: true` |
+| 503 | `NO_TOKEN` | No bot token in the integration settings |
+| 503 | `MEDIA_UNAVAILABLE` | This build cannot send media |
+
+A file error lists every failed path:
+
+```json
+{
+  "ok": false,
+  "code": "MEDIA_NOT_FOUND",
+  "error": "Image not sent: File not found.",
+  "images": [
+    { "path": "C:\\work\\app\\artifacts\\missing.png", "code": "MEDIA_NOT_FOUND", "error": "File not found." }
+  ]
+}
+```
+
+A partial send:
+
+```json
+{
+  "ok": false,
+  "code": "MEDIA_TEXT_FAILED",
+  "error": "The images were sent, but the text message failed: network error",
+  "images": [ { "path": "C:\\...\\mockup.png", "name": "mockup.png", "kind": "photo", "bytes": 184320, "messageId": 501 } ],
+  "sent": { "images": [ { "path": "C:\\...\\mockup.png", "name": "mockup.png", "kind": "photo", "bytes": 184320, "messageId": 501 } ], "textMessageId": null },
+  "partial": true
+}
+```

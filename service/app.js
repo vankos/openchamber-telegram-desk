@@ -14,6 +14,8 @@ const { createTelegramClient, DEFAULT_ALLOWED_UPDATES } = require('./lib/telegra
 const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
 const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
+const { createMediaSender, MediaError } = require('./lib/media-out');
+const { allowedImageRoots } = require('./lib/reply-media');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
 const { probeLeadPresence } = require('./lib/lead-validation');
@@ -84,6 +86,7 @@ const createDeskService = ({
   menuOverride = null,
   voiceOverride = null,
   photoOverride = null,
+  mediaOverride = null,
   crewNoticesOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
@@ -130,6 +133,12 @@ const createDeskService = ({
     env,
     dataDir,
     fetchImpl,
+    logger: log,
+    clock,
+  });
+  const media = mediaOverride ?? createMediaSender({
+    telegram,
+    store,
     logger: log,
     clock,
   });
@@ -496,6 +505,76 @@ const createDeskService = ({
     return { status: 200, body: { ok: true, status: getStatus() } };
   };
 
+  // A lead's mockup approval cannot show OpenChamber's question page in Telegram.
+  // The lead posts screenshots here first, then asks the approval question; the
+  // images and the card arrive in the bound chat in that order.
+  const handleMedia = async (body) => {
+    if (!settings.botToken) {
+      return {
+        status: 503,
+        body: {
+          ok: false,
+          code: 'NO_TOKEN',
+          error: 'Add a bot token in Settings → Integrations → Telegram Desk → Bot token.',
+        },
+      };
+    }
+    const chatId = store.state.primaryChatId;
+    const effective = effectiveIds(settings.settingsAllowlist, store.state.pairedIds);
+    if (!Number.isSafeInteger(chatId) || chatId === 0 || !effective.includes(chatId)) {
+      return {
+        status: 409,
+        body: {
+          ok: false,
+          code: 'MEDIA_NO_CHAT',
+          error: 'Pair a Telegram chat and set a primary chat before sending media.',
+        },
+      };
+    }
+    const lead = store.leadSession();
+    const directory = lead.sessionId
+      ? store.state.sessionRegistry[lead.sessionId]?.directory ?? null
+      : null;
+    try {
+      const sent = await media.send({
+        chatId,
+        images: body?.images,
+        caption: body?.caption,
+        text: body?.text,
+        sessionId: lead.sessionId ?? null,
+        sessionTitle: lead.title ?? null,
+        roots: allowedImageRoots({ sessionDirectory: directory }),
+      });
+      await store.flush();
+      return { status: 200, body: { ok: true, chatId, ...sent } };
+    } catch (error) {
+      if (error instanceof MediaError) {
+        // A partial send may already have recorded image routes; persist them
+        // even though the call reports an error.
+        await store.flush();
+        log.warn('Media send failed', {
+          code: error.code,
+          status: error.status,
+          partial: error.partial === true,
+        });
+        return {
+          status: error.status ?? 400,
+          body: {
+            ok: false,
+            code: error.code ?? 'MEDIA_FAILED',
+            error: safeError(error).message ?? 'Media send failed.',
+            ...(Array.isArray(error.images) ? { images: error.images } : {}),
+            ...(error.sent ? { sent: error.sent } : {}),
+            ...(error.partial ? { partial: true } : {}),
+            ...(error.telegram ? { telegram: error.telegram } : {}),
+          },
+        };
+      }
+      log.error('Media send crashed', safeError(error));
+      return { status: 500, body: { ok: false, error: 'Media send failed.' } };
+    }
+  };
+
   const findLeadCandidate = async (sessionId) => {
     const sessions = await commands.listSessions({ includeSubagents: true, withStatus: false, limit: 100 });
     const found = sessions.find((session) => session.id === sessionId);
@@ -539,6 +618,9 @@ const createDeskService = ({
       return { status: 400, body: { ok: false, error: 'Choose a top-level session, not a subagent session.' } };
     }
     store.setLeadSession({ sessionId, title: session.title ?? null });
+    // The lead's own directory is one of the folders the media endpoint may read,
+    // so keep it even when no session event has registered the session yet.
+    if (session.directory) store.touchSession(sessionId, { directory: session.directory });
     // Cards and queued sends that belong to other sessions must not arrive after the bind.
     await sessionEvents.enforceLead({ closeCards: true });
     await store.flush();
@@ -668,6 +750,16 @@ const createDeskService = ({
         return;
       }
       const result = handleNotifyMode(body);
+      sendJson(res, result.status, result.body);
+      return;
+    }
+    if (pathname === '/media' && method === 'POST') {
+      const body = parseJson(await readBody(req));
+      if (!body) {
+        sendJson(res, 400, { ok: false, error: 'invalid json' });
+        return;
+      }
+      const result = await handleMedia(body);
       sendJson(res, result.status, result.body);
       return;
     }
@@ -1137,6 +1229,7 @@ const createDeskService = ({
     menu,
     cc,
     crewNotices,
+    media,
     getBotInfo: () => botInfo,
   };
 };

@@ -26,7 +26,7 @@ here patches OpenChamber or OpenCode.
 | `contributes.service.provides: ["opencode"]` | Loopback `/api/session` (and other listed reads) with the service bearer | `/status`, `/sessions`, `/digest` |
 | `sessions.start` | Creates a session with `prompt`, optional `directory`/`projectId`/`title`/`model`/`agent`; returns `{ sessionId, directory }`; the session is marked `startedByExtension` | `/new` |
 | `service.keepRunning: true` | Service starts with OpenChamber and is restarted when it dies | Telegram long polling |
-| `POST /api/guests/:id/service/request` | OpenChamber's local guest-service proxy. A host service may call another approved guest's loopback service with `{ method, path, query?, body? }`; the host adds the target bearer. `body` is a JSON string. | `/cc` menu: Chamber Control reads and actions |
+| `POST /api/guests/:id/service/request` | OpenChamber's local guest-service proxy. A host service may call another approved guest's loopback service with `{ method, path, query?, body? }`; the host adds the target bearer. `body` is a JSON string. | `/cc` menu: Chamber Control reads and actions; the lead's `/media` mockup images |
 | `integration.settings` with `secret: true` | Values stored by OpenChamber and readable only by the service via `readSettings()` | Bot token, allowlist, notification default |
 
 ### Available but not usable, or deliberately unused
@@ -62,6 +62,7 @@ Telegram Bot API  ◄──────────────┐
 │  ┌──────┴───────────────────────────────────────────────┐    │
 │  │ Telegram Desk service (Node, 127.0.0.1)              │    │
 │  │  HTTP: /health /status /sessions /lead /pair /test   │    │
+│  │        /media (lead mockup images)                   │    │
 │  │  /session-events                                     │    │
 │  │  poller ── outbox ── command router ── form engine   │    │
 │  │  menu engine ── CC client ────────────────────────┐  │    │
@@ -649,6 +650,41 @@ menus, ordinary messages and custom emoji are not guessed; they become one promp
 lead. The forward uses the normal `sessions.send` path, never the outbox, so only the lead
 talks to the user. The dedupe table is capped and pruned with the other state maps.
 
+### 4.14 Outbound mockup media API
+
+```
+lead ── POST /media (bearer, or app guest-service proxy)
+        │
+        ├─ bot token from integration settings ── missing ──▶ 503 NO_TOKEN
+        ├─ target = state.primaryChatId ────────── missing ──▶ 409 MEDIA_NO_CHAT
+        ├─ validate every path first (all-or-nothing)
+        │    ├─ absolute, realpath, regular file, 1..10, ≤50 MB each, ≤100 MB total
+        │    ├─ inside <temp>/opencode, ~/Documents/Projects, or the lead directory
+        │    └─ one failure ──▶ 400/413 with every failed path; nothing sent
+        ├─ JPEG/PNG ≤10 MB ── photo; anything else or larger ── document
+        ├─ 1 item        ── sendPhoto / sendDocument (caption on it)
+        ├─ 2..10 items   ── sendMediaGroup (caption on the first)
+        ├─ optional text ── sendMessage after the images
+        └─ every message id ── store.recordMessage(…, kind: 'media', lead route)
+```
+
+The endpoint exists because a `question-asked` page or a render page is not delivered to
+Telegram. The lead sends the screenshots first, checks the answer, then asks the approval
+question; the images and the card arrive in that order. The route is bearer-protected like
+every other route; the preferred caller is OpenChamber's guest-service proxy, which adds the
+service bearer, so an agent never handles the extension or bot token. The bot token still
+comes only from the integration settings.
+
+The send is direct, not through the outbox: the caller gets Telegram's result and the
+ordering with the following question card is deterministic. A bad path is rejected before
+the first upload, so a request never sends half an album because one file was missing.
+After a successful album, each returned message id is recorded with the lead session, so a
+reply to any photo still reaches the lead. If the optional text message fails after the
+images, the response is `502 MEDIA_TEXT_FAILED` with `partial: true` and the image ids; the
+caller can resend just the text. Photos and documents share the ten-item album; a document
+is used when a file is not JPEG/PNG or is over the 10 MB photo limit. Captions and text are
+plain, HTML-escaped, capped at 1,024 and 4,096 characters.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -664,8 +700,13 @@ talks to the user. The dedupe table is capped and pruned with the other state ma
 - **Pairing.** Codes are 8 characters, 10-minute TTL, one use, private chats only, limited
   attempts per chat. A new pairing also sets the primary event chat if none exists.
 - **Token isolation.** The bot token lives only in the integration secret setting and
-  service memory. It is never written to state, never returned by `/status`, never logged.
-  The logger redacts `123456:AA…` patterns and `Bearer` values.
+  service memory. It is never written to state, never returned by `/status`, never logged,
+  and never accepted by `/media`; the logger redacts `123456:AA…` patterns and `Bearer`
+  values. Media log lines carry only counts, bytes and the chat id, never paths.
+- **Media paths.** `/media` accepts absolute local files only, resolves symlinks, and
+  requires the real file to stay inside the temp opencode folder, the Projects folder or the
+  lead session's directory. It rejects URLs, directories, empty files and anything over the
+  document/total caps before the first Telegram call.
 - **HTML and rich text.** Text in ordinary messages is HTML-escaped before
   `parse_mode: "HTML"`; a Telegram parse error triggers one plain-text fallback. A finished
   turn's reply goes as a Telegram rich message (`sendRichMessage`, Markdown) when it fits;
@@ -778,6 +819,12 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   card, a menu, an ordinary message and a custom emoji are forwarded to the lead; removals,
   duplicate old/new pairs and duplicate dedupe keys are ignored; a reaction from another
   chat, a bot or a user outside the allowlist does nothing.
+- Mockup media API: one image as a captioned photo plus a following text message; two and
+  ten images as one media group with the caption on the first; a missing file or an outside
+  path fails before any Telegram call; an image over 10 MB becomes a document; more than ten
+  images is refused; a Telegram refusal maps to `MEDIA_TELEGRAM_FAILED`; a text failure after
+  the images is `MEDIA_TEXT_FAILED` with `partial: true`; a missing token is `NO_TOKEN`; the
+  route is bearer-protected and a sent image is routed back to the lead.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the
