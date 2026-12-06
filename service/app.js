@@ -11,6 +11,8 @@ const { createOpenCodeClient } = require('./lib/opencode');
 const { createChamberControlClient } = require('./lib/cc');
 const { createChamberMenu } = require('./lib/menu');
 const { createTelegramClient, DEFAULT_ALLOWED_UPDATES } = require('./lib/telegram');
+const { createOpenUiOutbound } = require('./lib/openui-outbound');
+const { createOpenUiTelegram } = require('./lib/openui-telegram');
 const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
 const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
@@ -112,11 +114,17 @@ const createDeskService = ({
     token: serviceToken,
     fetchImpl,
   });
-  const telegram = telegramOverride ?? createTelegramClient({
+  const rawTelegram = telegramOverride ?? createTelegramClient({
     apiBase: env.TELEGRAM_DESK_API_BASE || 'https://api.telegram.org',
     fetchImpl,
     clock,
   });
+  const openui = createOpenUiOutbound({
+    logger: log,
+    clock,
+    cacheDir: path.join(dataDir, 'openui-cache'),
+  });
+  const telegram = createOpenUiTelegram({ telegram: rawTelegram, outbound: openui, logger: log });
   const cc = ccOverride ?? createChamberControlClient({
     env,
     fetchImpl,
@@ -1387,6 +1395,8 @@ const createDeskService = ({
     media,
     mediaAuth,
     typedNotify,
+    openui,
+    telegram,
     getBotInfo: () => botInfo,
   };
 };

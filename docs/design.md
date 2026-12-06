@@ -741,6 +741,37 @@ stored in the service state, so a successful retry is idempotent across restarts
 send is retryable with the same id. The CLI wrapper is `scripts/notify.mjs` and reads the lead
 id from `OPENCODE_SESSION_ID` or `--session`.
 
+### 4.16 openui-lang screenshots
+
+```
+outbound text / part / caption / rich markdown
+        └─ extract openui-lang fences
+             ├─ no fence ─────────────────────────────▶ unchanged
+             ├─ fence ── parser ── dark HTML snapshot ──▶ system Chrome/Edge over CDP
+             │                                    └─ 720 CSS px @2x PNG
+             │                                         └─ cache by sha256(program)
+             └─ parse/render/CDP/timeout failure ────▶ warning + text without the fence
+```
+
+The Telegram client is wrapped once in `createDeskService`, so result, question, permission,
+started, `/notify`, lead albums, command/menu, test and callback text all pass through the
+same point. `service/lib/openui-lang.js` extracts the fences (multiple blocks are supported;
+an empty block is removed without an image), `openui-render.js` renders the documented
+components as escaped HTML on the dark theme, and `openui-shot.js` screenshots it through the
+installed Chrome or Edge over CDP. No browser package or new npm dependency is added. The PNG
+is cached in `<data dir>/openui-cache` (the in-memory cache is bounded) and shown as a photo;
+Telegram may recompress a photo, while the local render remains a PNG.
+
+Text and images are combined as follows: a text reply that fits becomes the screenshot album
+caption (at most 10 images per album); longer text is sent after the album. A photo or album
+caption is cleaned and the screenshots follow in the same album. A document caption is cleaned
+and the screenshots are sent first. A rich reply containing a fence is never sent as rich
+markdown: the outbox drops it to the HTML parts path, which the wrapper turns into media plus
+text. An edit cannot attach media, so `editMessageText` sends a new screenshot message instead
+of editing the old one. Each block and the batch are bounded at about 2 s; a missing browser,
+CDP error or timeout drops that block, logs a warning and still delivers the text. The program
+itself is never sent to Telegram.
+
 ## 5. Security
 
 - **Loopback only.** `server.listen(port, '127.0.0.1')`. No `0.0.0.0`.
@@ -906,6 +937,14 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   `sendMediaGroup` album delivery, the caption on the first item, the text follow-up and both
   message routes. A separate real-client test asserts `media[0].caption`/`parse_mode` and no
   caption on `media[1]` in the multipart form itself.
+- openui-lang screenshots: fences are extracted (multiple blocks, empty blocks, malformed
+  programs), the parser accepts newline statements, references, nested calls and objects, the
+  renderer escapes every string and draws each documented component (tabs show the first
+  panel, details are open, charts are SVG), the browser test produces a 720 CSS px @2x PNG,
+  the sha256 disk cache is reused by a new instance, a per-block and batch timeout drops only
+  the screenshot, and every outbound path (text, photo, album, document, rich, edit, keyboard,
+  result/question/started/permission, `/notify`) delivers the clean text and never the
+  program. A renderer failure still sends the text; no test is skipped.
 - Noise filter: a real user-started turn forwards; Crew chat, worker promptedBy, scheduled,
   system/synthetic and unreadable-history turns suppress; `NO REPLY` and empty replies
   suppress; a queued newer user message does not replace the turn start; duplicate events do

@@ -1,6 +1,7 @@
 'use strict';
 
 const { safeError } = require('./log');
+const { hasOpenUiBlocks } = require('./openui-lang');
 
 const createOutbox = ({
   store,
@@ -122,6 +123,13 @@ const createOutbox = ({
       item.replyToMessageId = null;
     }
 
+    // A rich message is sent as Telegram markdown and cannot carry images. If
+    // the reply contains an openui-lang block, use the HTML parts path instead:
+    // the Telegram wrapper strips the program and sends its screenshot(s).
+    if (item.rich && hasOpenUiBlocks(item.rich.markdown)) {
+      store.updateOutbox(item.id, { rich: null });
+      item.rich = null;
+    }
     if (item.rich && !(item.sentParts > 0) && typeof telegram.sendRichMessage === 'function') {
       try {
         const message = await telegram.sendRichMessage({
