@@ -1,6 +1,6 @@
 {
   "name": "openchamber-telegram-desk",
-  "version": "1.16.2",
+  "version": "1.16.3",
   "private": true,
   "description": "Two-way Telegram bridge for OpenChamber sessions: questions, permissions, commands and reply routing.",
   "license": "MIT",

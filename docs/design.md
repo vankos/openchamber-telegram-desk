@@ -863,7 +863,8 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   bearer-protected and a reply to a sent image reaches the lead. The `send-mockup.mjs` e2e
   test sends two images through a fake host-proxy envelope with `--token-file` and checks
   `sendMediaGroup` album delivery, the caption on the first item, the text follow-up and both
-  message routes.
+  message routes. A separate real-client test asserts `media[0].caption`/`parse_mode` and no
+  caption on `media[1]` in the multipart form itself.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

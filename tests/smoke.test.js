@@ -851,6 +851,10 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(worker.body.code, 'MEDIA_LEAD_ONLY');
     assert.equal(h.media.photo.length + h.media.group.length, 0);
 
+    const wrong = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent('wrong-token')}`, { images: [first] });
+    assert.equal(wrong.status, 403);
+    assert.equal(wrong.body.code, 'MEDIA_LEAD_ONLY');
+
     const malformed = await fetch(`http://127.0.0.1:${h.port}/media`, {
       method: 'POST',
       headers: {
@@ -1022,6 +1026,10 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
       req.on('end', async () => {
         try {
           const envelope = JSON.parse(raw);
+          if (envelope.method !== 'POST' || envelope.path !== '/media'
+            || typeof envelope.body !== 'string' || !envelope.query?.mediaToken) {
+            throw new Error('invalid service request envelope');
+          }
           const target = new URL(envelope.path, `http://127.0.0.1:${h.port}`);
           for (const [key, value] of Object.entries(envelope.query ?? {})) {
             target.searchParams.set(key, value);

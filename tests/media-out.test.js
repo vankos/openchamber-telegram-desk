@@ -8,6 +8,7 @@ const path = require('node:path');
 
 const { Store } = require('../service/lib/store');
 const { silentLogger } = require('../service/lib/log');
+const { createTelegramClient } = require('../service/lib/telegram');
 const {
   MediaError,
   assertUnchanged,
@@ -404,6 +405,19 @@ test('a file changed after validation is rejected before it is sent', async () =
         return true;
       },
     );
+
+    await fs.writeFile(file, PNG);
+    const restoredPlan = await prepareRequest({ images: [file], roots: [h.root] });
+    const before = await fs.stat(file);
+    await fs.writeFile(file, changed);
+    await fs.utimes(file, before.atime, before.mtime);
+    await assert.rejects(
+      () => assertUnchanged(restoredPlan.images),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_FILE_CHANGED');
+        return true;
+      },
+    );
   } finally {
     await h.cleanup();
   }
@@ -464,6 +478,65 @@ test('a file that disappears after validation is a 409, not a Telegram 502', asy
         return true;
       },
     );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('the real mediaGroupForm puts the caption on the first album item', async () => {
+  const h = await make();
+  try {
+    const first = await h.write('first.png');
+    const second = await h.write('second.png');
+    const calls = [];
+    const telegram = createTelegramClient({
+      token: '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi',
+      apiBase: 'https://telegram.test',
+      fetchImpl: async (url, options) => {
+        calls.push({ url, options });
+        if (url.endsWith('/sendMediaGroup')) {
+          return new Response(JSON.stringify({ ok: true, result: [{ message_id: 701 }, { message_id: 702 }] }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        if (url.endsWith('/sendMessage')) {
+          return new Response(JSON.stringify({ ok: true, result: { message_id: 703 } }), {
+            status: 200,
+            headers: { 'content-type': 'application/json' },
+          });
+        }
+        throw new Error(`unexpected Telegram method: ${url}`);
+      },
+    });
+    const sender = createMediaSender({
+      telegram,
+      store: h.store,
+      logger: silentLogger,
+      clock: () => 1_000,
+    });
+    const result = await sender.send({
+      chatId: 100,
+      images: [first, second],
+      caption: 'Album caption',
+      text: 'Please approve',
+      roots: [h.root],
+    });
+
+    const groupCall = calls.find((call) => call.url.endsWith('/sendMediaGroup'));
+    assert.ok(groupCall, 'sendMediaGroup was called');
+    const form = groupCall.options.body;
+    const media = JSON.parse(form.get('media'));
+    assert.equal(media[0].type, 'photo');
+    assert.equal(media[0].caption, 'Album caption');
+    assert.equal(media[0].parse_mode, 'HTML');
+    assert.equal(media[1].caption, undefined);
+    assert.ok(form.get('photo_0') instanceof Blob);
+    assert.ok(form.get('photo_1') instanceof Blob);
+
+    const textCall = calls.find((call) => call.url.endsWith('/sendMessage'));
+    assert.equal(JSON.parse(textCall.options.body).text, 'Please approve');
+    assert.deepEqual(result.images.map((image) => image.messageId), [701, 702]);
   } finally {
     await h.cleanup();
   }

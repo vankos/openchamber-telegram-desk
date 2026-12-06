@@ -5,13 +5,15 @@ Telegram cards with buttons; the answer goes back to the session that asked. A s
 surface covers `/new`, `/status`, `/sessions`, `/digest`, `/questions`, and replying to any bot message
 sends the text to its session. Plain text goes to the bound lead, and a
 Telegram voice note is transcribed locally and sent to the lead the same way. Pick one
-**Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
-**Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
+**Telegram lead** session: its questions, permissions, turn notices and failures are the only
+session events that reach Telegram. The lead's mockup `/media` call is the token-gated
+exception, with the same-user worker residual documented in **Security**; `/cc` opens an
+inline **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.16.2. The design and the SDK constraints are in
+Status: v1.16.3. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 334 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 335 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -166,8 +168,8 @@ requested.
      Crew work finishes.
    - The **Lead-only media token** is generated at
      `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token` on first
-     start. Leave the setting empty to use that file; paste a fixed value (at least 20
-     characters, no whitespace) to override it. A short or whitespace setting is ignored with
+     start. Leave the setting empty to use that file; paste a fixed value (20–200 characters,
+     no whitespace) to override it. A short, long or whitespace setting is ignored with
      a warning; `/status.media.tokenSetting` reports `present` and `valid`, never the token.
      A caller without the token gets `403`; a same-user worker with shell access can read the
      setting/file, so keep it out of worker prompts (see **Security**). The token is never
@@ -665,7 +667,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (334 tests)
+npm test          # node:test unit + smoke tests (335 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 
