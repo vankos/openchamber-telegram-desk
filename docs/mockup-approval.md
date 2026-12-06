@@ -21,9 +21,10 @@ first start at:
 The file is created with mode `0600` (on Windows this is advisory; the file inherits the
 user-profile ACL), contains 32 random bytes as base64url, and is never logged. If you prefer
 a fixed value, save it in **Settings → Integrations → Telegram Desk →
-Lead-only media token**. A valid setting (20–200 characters, no whitespace) wins over the
-generated file. An empty setting means the file. A non-empty invalid setting (too short, too
-long, whitespace-only or containing whitespace) is ignored with one warning in the service
+Lead-only media token**. Leading and trailing whitespace is trimmed; a valid setting is
+20–200 characters after trimming with no internal whitespace, and it wins over the generated
+file. An empty setting means the file. A non-empty invalid setting (too short, too long,
+whitespace-only or containing internal whitespace) is ignored with one warning in the service
 log; `/status` reports `media.tokenSetting: { present: true, valid: false }`, and the
 generated file remains the source.
 
@@ -60,6 +61,20 @@ media token is a shared secret and a barrier, not an identity:
   guest proxy cannot send without it.
 
 Replace the setting, or delete the file and restart the service, to rotate the token.
+
+### Accepted residuals
+
+- `/media` deliberately accepts broad mockup folders: raw `<OS temp>`, `<OS temp>/opencode`,
+  all of `Documents`, and the lead session's directory. A same-user process can put a file
+  there; this is a convenience trade-off, not a boundary.
+- The lead directory comes from the persisted session registry/state, never from a request
+  field. If the lead moves or is rebound, the new registry directory is used on the next call.
+- Token file mode `0600` is a POSIX permission; Windows uses the inherited profile ACL.
+- `TELEGRAM_DESK_ALLOW_INSECURE=1` bypasses the service bearer on loopback as an existing
+  development escape hatch. `/media` still needs its media token, but do not use that mode on
+  a shared machine.
+- `isInside` accepts a child named like `..proof` and resolves junction roots; both are
+  covered by tests. `media-out` itself does not contain a second path checker.
 
 ## Endpoint
 

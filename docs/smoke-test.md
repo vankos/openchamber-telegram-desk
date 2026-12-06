@@ -83,7 +83,7 @@ Expected: the bot username printed, one message delivered, no token in the outpu
 1. Ask the agent for a question, then answer it in OpenChamber instead of Telegram.
 2. Expected: the Telegram card edits to `✖ … Question answered or closed in OpenChamber.`
    when that session starts/finishes/fails its next turn; `/status` `pending.questions` is 0.
-3. Leave an open question card, stop the service, answer in OpenChamber, and start 1.16.3.
+3. Leave an open question card, stop the service, answer in OpenChamber, and start 1.16.4.
    Expected: startup asks `sessions.status`, sees an idle session and dismisses the card the
    same way. If the session is `waiting`, the card stays open; if the host call fails, it also
    stays open rather than closing on a guess.

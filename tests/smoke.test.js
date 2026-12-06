@@ -18,6 +18,17 @@ const SERVICE_TOKEN = 'service-token-for-tests';
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
 const execFileAsync = promisify(execFile);
 
+// Mirrors OpenChamber's host `serviceRequestBodySchema` in
+// packages/web/server/lib/guests/service.js. Keep it in sync with the host.
+const { z } = require('zod');
+const serviceRequestBodySchema = z.object({
+  method: z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE']),
+  path: z.string().trim().min(1).refine((value) => value.startsWith('/')),
+  query: z.record(z.string().min(1).max(128), z.string().max(2_000)).optional(),
+  body: z.string().max(64_000).optional(),
+  viewerId: z.string().min(1).max(128).optional(),
+});
+
 const questionEvent = () => ({
   v: 1,
   requestId: 'req_q1',
@@ -855,6 +866,21 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(wrong.status, 403);
     assert.equal(wrong.body.code, 'MEDIA_LEAD_ONLY');
 
+    const wrongLong = 'x'.repeat(32);
+    const wrongLongQuery = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(wrongLong)}`, { images: [first] });
+    assert.equal(wrongLongQuery.status, 403);
+    const wrongLongHeader = await fetch(`http://127.0.0.1:${h.port}/media`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${SERVICE_TOKEN}`,
+        'Content-Type': 'application/json',
+        'X-Telegram-Desk-Media-Token': wrongLong,
+      },
+      body: JSON.stringify({ images: [first] }),
+    });
+    assert.equal(wrongLongHeader.status, 403);
+    assert.equal(h.media.photo.length + h.media.group.length + h.media.document.length, 0);
+
     const malformed = await fetch(`http://127.0.0.1:${h.port}/media`, {
       method: 'POST',
       headers: {
@@ -1025,10 +1051,12 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
       req.on('data', (chunk) => { raw += chunk; });
       req.on('end', async () => {
         try {
-          const envelope = JSON.parse(raw);
+          const parsed = serviceRequestBodySchema.safeParse(JSON.parse(raw));
+          if (!parsed.success) throw new Error('invalid service request envelope');
+          const envelope = parsed.data;
           if (envelope.method !== 'POST' || envelope.path !== '/media'
             || typeof envelope.body !== 'string' || !envelope.query?.mediaToken) {
-            throw new Error('invalid service request envelope');
+            throw new Error('unexpected service request');
           }
           const target = new URL(envelope.path, `http://127.0.0.1:${h.port}`);
           for (const [key, value] of Object.entries(envelope.query ?? {})) {

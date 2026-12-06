@@ -10,7 +10,7 @@ session events that reach Telegram. The lead's mockup `/media` call is the token
 exception, with the same-user worker residual documented in **Security**; `/cc` opens an
 inline **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.16.3. The design and the SDK constraints are in
+Status: v1.16.4. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
 [`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 335 tests.
@@ -168,9 +168,10 @@ requested.
      Crew work finishes.
    - The **Lead-only media token** is generated at
      `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token` on first
-     start. Leave the setting empty to use that file; paste a fixed value (20–200 characters,
-     no whitespace) to override it. A short, long or whitespace setting is ignored with
-     a warning; `/status.media.tokenSetting` reports `present` and `valid`, never the token.
+     start. Leave the setting empty to use that file; paste a fixed value (20–200 characters
+     after trimming, no internal whitespace) to override it. Leading/trailing space is
+     trimmed; a short, long, whitespace-only or internal-whitespace value is ignored with a
+     warning; `/status.media.tokenSetting` reports `present` and `valid`, never the token.
      A caller without the token gets `403`; a same-user worker with shell access can read the
      setting/file, so keep it out of worker prompts (see **Security**). The token is never
      returned by `/status`, logged or written into a media request body.

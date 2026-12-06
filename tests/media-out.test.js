@@ -418,6 +418,20 @@ test('a file changed after validation is rejected before it is sent', async () =
         return true;
       },
     );
+
+    await fs.writeFile(file, PNG);
+    const hashOnly = await prepareRequest({ images: [file], roots: [h.root] });
+    await fs.writeFile(file, changed);
+    // Simulate a metadata-restore case: the stat now matches the changed file,
+    // so only the SHA-256 snapshot can reject it.
+    hashOnly.images[0].stat = await fs.stat(file);
+    await assert.rejects(
+      () => assertUnchanged(hashOnly.images),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_FILE_CHANGED');
+        return true;
+      },
+    );
   } finally {
     await h.cleanup();
   }
