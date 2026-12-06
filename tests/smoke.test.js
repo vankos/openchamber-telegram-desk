@@ -901,6 +901,10 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
       && /Looks good, approve it/.test(call[2])));
 
     const status = await api(h.port, 'GET', '/status');
+    assert.deepEqual(status.body.media, {
+      tokenSource: 'file',
+      tokenSetting: { present: false, valid: null },
+    });
     assert.ok(!JSON.stringify(status.body).includes(h.mediaToken), 'the media token is not in /status');
     assert.ok(!h.logs.join('\n').includes(TOKEN), 'the bot token never reaches the media logs');
     assert.ok(!h.logs.join('\n').includes(h.mediaToken), 'the media token never reaches the logs');
@@ -1045,6 +1049,8 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
     const script = path.join(__dirname, '..', 'scripts', 'send-mockup.mjs');
     const { stdout, stderr } = await execFileAsync(process.execPath, [
       script,
+      '--token-file',
+      tokenPath,
       '--caption',
       'Proxy mockup',
       '--text',
@@ -1055,7 +1061,6 @@ test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope',
       env: {
         ...process.env,
         OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${proxyPort}/api/openchamber/agent-tool`,
-        TELEGRAM_DESK_MEDIA_TOKEN_FILE: tokenPath,
       },
       timeout: 20_000,
     });
@@ -1094,6 +1099,38 @@ test('smoke: an invalid media-token setting warns and falls back to the generate
     assert.match(h.logs.join('\n'), /too short, too long or contains whitespace/);
     const sent = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`, { images: [file] });
     assert.equal(sent.status, 200);
+    assert.equal(h.media.photo.length, 1);
+  } finally {
+    await h.service.stop();
+    await fs.rm(shots, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('smoke: a valid media-token setting is reported and replaces the file token', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-good-token-'));
+  const root = path.join(os.tmpdir(), 'opencode');
+  await fs.mkdir(root, { recursive: true });
+  const shots = await fs.mkdtemp(path.join(root, 'td-media-good-token-'));
+  const file = path.join(shots, 'one.png');
+  const fixed = 'a'.repeat(32);
+  await fs.writeFile(file, Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ));
+  const h = await createHarness(dir, { mediaTokenSetting: fixed });
+  try {
+    const status = await api(h.port, 'GET', '/status');
+    assert.equal(status.body.media.tokenSource, 'setting');
+    assert.deepEqual(status.body.media.tokenSetting, { present: true, valid: true });
+    assert.ok(!JSON.stringify(status.body).includes(fixed));
+
+    const fileToken = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`, { images: [file] });
+    assert.equal(fileToken.status, 403);
+    assert.equal(h.media.photo.length, 0);
+
+    const fixedToken = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(fixed)}`, { images: [file] });
+    assert.equal(fixedToken.status, 200);
     assert.equal(h.media.photo.length, 1);
   } finally {
     await h.service.stop();

@@ -393,6 +393,47 @@ test('a file changed after validation is rejected before it is sent', async () =
         return true;
       },
     );
+
+    await fs.writeFile(file, PNG);
+    const sized = await prepareRequest({ images: [file], roots: [h.root] });
+    await fs.truncate(file, 1);
+    await assert.rejects(
+      () => assertUnchanged(sized.images),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_FILE_CHANGED');
+        return true;
+      },
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a file changed during send cannot replace the validated snapshot', async () => {
+  const h = await make();
+  try {
+    const file = await h.write('snapshot.png');
+    let uploaded = null;
+    const sender = createMediaSender({
+      store: h.store,
+      logger: silentLogger,
+      clock: () => 1_000,
+      telegram: {
+        async sendPhoto(payload) {
+          uploaded = payload.photo.buffer;
+          await fs.writeFile(file, Buffer.concat([PNG, PNG]));
+          return { message_id: 1 };
+        },
+        async sendDocument() { throw new Error('must not send'); },
+        async sendMediaGroup() { throw new Error('must not send'); },
+        async sendMessage() { throw new Error('must not send'); },
+      },
+    });
+    const result = await sender.send({ chatId: 100, images: [file], roots: [h.root] });
+    assert.equal(Buffer.isBuffer(uploaded), true);
+    assert.equal(uploaded.equals(PNG), true, 'the validated snapshot is uploaded');
+    assert.equal((await fs.readFile(file)).length, PNG.length * 2);
+    assert.equal(result.images[0].bytes, PNG.length);
   } finally {
     await h.cleanup();
   }
