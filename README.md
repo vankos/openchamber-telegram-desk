@@ -698,7 +698,7 @@ service/main.js       service entry
 service/app.js        loopback HTTP server, poller, settings
 service/lib/          Telegram, host, OpenCode, CC client, menu, store, forms, commands, outbox, media, media auth
 scripts/send-mockup.mjs  lead helper for POST /media (reads the token file)
-scripts/notify.mjs       lead typed started/result/question notify helper
+scripts/notify.mjs       lead typed started/result/question helper
 tests/                unit and loopback smoke tests
 docs/design.md        architecture, data model, security, Mermaid flows
 docs/smoke-test.md    real-bot checklist
