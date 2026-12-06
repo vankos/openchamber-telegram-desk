@@ -158,6 +158,7 @@ const createDeskService = ({
   let lastPollAt = 0;
   let lastError = null;
   let lastTestAt = 0;
+  let mediaTokenWarning = false;
   let startedAt = clock();
   let stopping = false;
   let server = null;
@@ -329,6 +330,12 @@ const createDeskService = ({
         settings = next;
         settingsReadAt = clock();
         settingsReady = true;
+        if (next.mediaTokenInvalid && !mediaTokenWarning) {
+          mediaTokenWarning = true;
+          log.warn('The lead-only media token setting is too short or contains whitespace; using the generated media-token file');
+        } else if (!next.mediaTokenInvalid) {
+          mediaTokenWarning = false;
+        }
         if (tokenChanged) {
           telegram.setToken(next.botToken);
           botInfo = null;
@@ -410,6 +417,13 @@ const createDeskService = ({
         bySession: Object.fromEntries(pending.bySession),
       },
       events: store.state.recentEvents.slice(-20).reverse(),
+      media: {
+        tokenSource: settings.mediaToken ? 'setting' : 'file',
+        tokenSetting: {
+          present: settings.mediaTokenPresent,
+          valid: settings.mediaTokenPresent ? !settings.mediaTokenInvalid : null,
+        },
+      },
       chamberControl: {
         available: Boolean(cc?.available),
         lastError: cc?.lastError ?? null,

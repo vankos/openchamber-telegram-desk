@@ -152,7 +152,7 @@ const createTelegramClient = ({
     if (photo.kind === 'url') {
       form.set('photo', photo.url);
     } else {
-      const data = await fsp.readFile(photo.path);
+      const data = photo.buffer ?? await fsp.readFile(photo.path);
       form.set('photo', new Blob([data], { type: photo.mime || 'application/octet-stream' }), photo.name || 'photo.jpg');
     }
     const text = plainCaption ? captionPlain : caption;
@@ -183,7 +183,7 @@ const createTelegramClient = ({
       }
       media.push(item);
       if (photo.kind !== 'url') {
-        const data = await fsp.readFile(photo.path);
+        const data = photo.buffer ?? await fsp.readFile(photo.path);
         form.set(`photo_${index}`, new Blob([data], { type: photo.mime || 'application/octet-stream' }), photo.name || `photo_${index}.jpg`);
       }
     }
@@ -201,7 +201,7 @@ const createTelegramClient = ({
     if (document.kind === 'url') {
       form.set('document', document.url);
     } else {
-      const data = await fsp.readFile(document.path);
+      const data = document.buffer ?? await fsp.readFile(document.path);
       form.set('document', new Blob([data], { type: document.mime || 'application/octet-stream' }), document.name || 'document');
     }
     const text = plainCaption ? captionPlain : caption;

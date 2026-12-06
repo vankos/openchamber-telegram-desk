@@ -8,10 +8,10 @@ Telegram voice note is transcribed locally and sent to the lead the same way. Pi
 **Telegram lead** session and only that session can reach Telegram. `/cc` opens an inline
 **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 
-Status: v1.16.0. The design and the SDK constraints are in
+Status: v1.16.1. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 328 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 331 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -85,8 +85,9 @@ requested.
   embeds stay as one short “image not sent” line and never fail the turn.
 - **Mockup images before an approval card.** `POST /media` lets the lead send 1–10 local
   screenshots to the bound Telegram chat before asking a question. It requires a lead-only
-  token generated in the TD data folder (or a fixed secret in the integration settings), so
-  other workers and shells get `403`. JPEG/PNG up to 10 MB go as photos (2–10 as one album);
+  token generated in the TD data folder (or a fixed secret in the integration settings); a
+  caller without it gets `403`. The token is a shared secret, not caller identity: see
+  **Security** for the same-user worker residual risk. JPEG/PNG up to 10 MB go as photos (2–10 as one album);
   larger images and other files go as documents (up to 50 MB each). `caption` rides on the
   first image, `text` follows as a separate message, and a failed file stops the request
   before anything is sent. Local files may live in `%TEMP%`, `%TEMP%\opencode`,
@@ -166,9 +167,11 @@ requested.
    - The **Lead-only media token** is generated at
      `%USERPROFILE%\.config\openchamber\guest-data\telegram-desk\media-token` on first
      start. Leave the setting empty to use that file; paste a fixed value (at least 20
-     characters, no whitespace) to override it. Workers that call `/media` without the
-     token get `403`. The token is never returned by `/status`, logged or written into a
-     media request body.
+     characters, no whitespace) to override it. A short or whitespace setting is ignored with
+     a warning; `/status.media.tokenSetting` reports `present` and `valid`, never the token.
+     A caller without the token gets `403`; a same-user worker with shell access can read the
+     setting/file, so keep it out of worker prompts (see **Security**). The token is never
+     returned by `/status`, logged or written into a media request body.
 5. Open the **Telegram Desk** rail panel. Once the service reads the token it shows the bot
    username and “connected”.
 6. Click **Create pairing code**, then send `/start CODE` (for example
@@ -661,7 +664,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (328 tests)
+npm test          # node:test unit + smoke tests (331 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

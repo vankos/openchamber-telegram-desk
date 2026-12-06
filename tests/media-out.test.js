@@ -10,7 +10,9 @@ const { Store } = require('../service/lib/store');
 const { silentLogger } = require('../service/lib/log');
 const {
   MediaError,
+  assertUnchanged,
   createMediaSender,
+  prepareRequest,
   MAX_DOCUMENT_BYTES,
   MAX_PHOTO_BYTES,
 } = require('../service/lib/media-out');
@@ -86,6 +88,7 @@ test('one image goes as a captioned photo and the text follows as a message', as
     assert.equal(h.calls.photo.length, 1);
     assert.equal(h.calls.photo[0].chatId, 100);
     assert.equal(h.calls.photo[0].photo.asDocument, false);
+    assert.equal(Buffer.isBuffer(h.calls.photo[0].photo.buffer), true);
     assert.equal(h.calls.photo[0].caption, 'Mockup: login &lt;screen&gt;');
     assert.equal(h.calls.photo[0].captionPlain, 'Mockup: login <screen>');
     assert.equal(h.calls.message.length, 1);
@@ -366,6 +369,27 @@ test('a text-only failure is not reported as a partial image send', async () => 
         assert.equal(error.sent, null);
         assert.equal(error.images, null);
         assert.doesNotMatch(error.message, /images were sent/i);
+        return true;
+      },
+    );
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test('a file changed after validation is rejected before it is sent', async () => {
+  const h = await make();
+  try {
+    const file = await h.write('swap.png');
+    const plan = await prepareRequest({ images: [file], roots: [h.root] });
+    const changed = Buffer.from(PNG);
+    changed[changed.length - 1] ^= 0xff;
+    await fs.writeFile(file, changed);
+    await assert.rejects(
+      () => assertUnchanged(plan.images),
+      (error) => {
+        assert.equal(error.code, 'MEDIA_FILE_CHANGED');
+        assert.equal(error.status, 409);
         return true;
       },
     );

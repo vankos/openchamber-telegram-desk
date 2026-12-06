@@ -19,7 +19,10 @@ only the lead is given. Telegram Desk generates it on first start at:
 The file is created with mode `0600`, contains 32 random bytes as base64url, and is never
 logged. If you prefer a fixed value, save it in **Settings → Integrations → Telegram Desk →
 Lead-only media token** (secret, at least 20 characters, no whitespace); a non-empty setting
-wins over the generated file.
+wins over the generated file. A value that is too short or contains whitespace is ignored
+with a warning in the service log, and `/status` reports
+`media.tokenSetting: { present: true, valid: false }` while the generated file remains the
+source.
 
 The lead passes the token in one of two ways:
 
@@ -76,7 +79,9 @@ photo still reaches the lead.
 
 The request is all-or-nothing before the first Telegram call: one missing, unreadable,
 oversized or out-of-root file returns an error and sends nothing. Validation of all paths
-runs before any upload.
+runs before any upload. The accepted bytes are snapshotted, then size/mtime/ctime/inode are
+re-checked immediately before sending; a file that changes is `409 MEDIA_FILE_CHANGED` and
+nothing is sent.
 
 ### Limits and file handling
 

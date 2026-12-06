@@ -3,8 +3,11 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
+const { promisify } = require('node:util');
 
 const { createDeskService } = require('../service/app');
 const { createLogger } = require('../service/lib/log');
@@ -13,6 +16,7 @@ const TOKEN = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi';
 const SERVICE_TOKEN = 'service-token-for-tests';
 
 const settle = (ms = 30) => new Promise((resolve) => setTimeout(resolve, ms));
+const execFileAsync = promisify(execFile);
 
 const questionEvent = () => ({
   v: 1,
@@ -78,7 +82,12 @@ const permissionEvent = () => ({
   },
 });
 
-const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN, allowlist = '100' } = {}) => {
+const createHarness = async (dataDir, {
+  status = 'idle',
+  botToken = TOKEN,
+  allowlist = '100',
+  mediaTokenSetting = null,
+} = {}) => {
   let hostStatus = status;
   const logs = [];
   const stream = { write: (line) => logs.push(line) };
@@ -123,7 +132,12 @@ const createHarness = async (dataDir, { status = 'idle', botToken = TOKEN, allow
   const host = {
     available: true,
     async readSettings() {
-      return { 'bot-token': botToken, allowlist, notify: 'active' };
+      return {
+        'bot-token': botToken,
+        allowlist,
+        notify: 'active',
+        ...(mediaTokenSetting === null ? {} : { 'media-token': mediaTokenSetting }),
+      };
     },
     async needsConfiguration() { return { saved: true }; },
     sessions: {
@@ -928,6 +942,106 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     await noChat.service.stop();
     await fs.rm(noChatDir, { recursive: true, force: true });
     await fs.rm(rawDir, { recursive: true, force: true });
+    await fs.rm(shots, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('smoke: scripts/send-mockup.mjs sends through a host-proxy query envelope', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-send-mockup-'));
+  const root = path.join(os.tmpdir(), 'opencode');
+  await fs.mkdir(root, { recursive: true });
+  const shots = await fs.mkdtemp(path.join(root, 'td-send-mockup-'));
+  const file = path.join(shots, 'one.png');
+  await fs.writeFile(file, Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ));
+  const h = await createHarness(dir);
+  let proxy;
+  try {
+    assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
+    proxy = http.createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => { raw += chunk; });
+      req.on('end', async () => {
+        try {
+          const envelope = JSON.parse(raw);
+          const target = new URL(envelope.path, `http://127.0.0.1:${h.port}`);
+          for (const [key, value] of Object.entries(envelope.query ?? {})) {
+            target.searchParams.set(key, value);
+          }
+          const response = await fetch(target, {
+            method: envelope.method,
+            headers: {
+              authorization: `Bearer ${SERVICE_TOKEN}`,
+              'content-type': 'application/json',
+            },
+            body: envelope.body,
+          });
+          const text = await response.text();
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ status: response.status, body: text }));
+        } catch (error) {
+          res.writeHead(500, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ error: error?.message ?? 'proxy failed' }));
+        }
+      });
+    });
+    await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+    const proxyPort = proxy.address().port;
+    const tokenPath = path.join(dir, 'media-token');
+    const script = path.join(__dirname, '..', 'scripts', 'send-mockup.mjs');
+    const { stdout, stderr } = await execFileAsync(process.execPath, [
+      script,
+      '--caption',
+      'Proxy mockup',
+      '--text',
+      'Please approve',
+      file,
+    ], {
+      env: {
+        ...process.env,
+        OPENCHAMBER_AGENT_TOOL_URL: `http://127.0.0.1:${proxyPort}/api/openchamber/agent-tool`,
+        TELEGRAM_DESK_MEDIA_TOKEN_FILE: tokenPath,
+      },
+      timeout: 20_000,
+    });
+    assert.match(stdout, /Sent 1 image\(s\)/);
+    assert.doesNotMatch(stdout + stderr, new RegExp(h.mediaToken));
+    assert.equal(h.media.photo.length, 1);
+    assert.equal(h.media.photo[0].caption, 'Proxy mockup');
+    assert.ok(h.sent.some((message) => message.text === 'Please approve'));
+    assert.equal(h.service.store.messageRoute(100, 701).sessionId, 'ses_seed');
+  } finally {
+    if (proxy) await new Promise((resolve) => proxy.close(resolve));
+    await h.service.stop();
+    await fs.rm(shots, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('smoke: an invalid media-token setting warns and falls back to the generated file', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-bad-token-'));
+  const root = path.join(os.tmpdir(), 'opencode');
+  await fs.mkdir(root, { recursive: true });
+  const shots = await fs.mkdtemp(path.join(root, 'td-media-bad-token-'));
+  const file = path.join(shots, 'one.png');
+  await fs.writeFile(file, Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ));
+  const h = await createHarness(dir, { mediaTokenSetting: 'short' });
+  try {
+    const status = await api(h.port, 'GET', '/status');
+    assert.equal(status.body.media.tokenSource, 'file');
+    assert.deepEqual(status.body.media.tokenSetting, { present: true, valid: false });
+    assert.match(h.logs.join('\n'), /too short or contains whitespace/);
+    const sent = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`, { images: [file] });
+    assert.equal(sent.status, 200);
+    assert.equal(h.media.photo.length, 1);
+  } finally {
+    await h.service.stop();
     await fs.rm(shots, { recursive: true, force: true });
     await fs.rm(dir, { recursive: true, force: true });
   }

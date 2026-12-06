@@ -681,14 +681,19 @@ token generated into `<data dir>/media-token` (32 random bytes, mode 0600) or su
 secret `media-token` integration setting. The proxy cannot forward a custom header, so the
 lead passes it as `query.mediaToken`; a direct call uses
 `X-Telegram-Desk-Media-Token`. The token is never in a `/media` body, a response or a log.
-A caller without it gets `403 MEDIA_LEAD_ONLY`, which keeps workers and other shells out.
-The bot token still comes only from the integration settings.
+A caller without it gets `403 MEDIA_LEAD_ONLY`, which keeps ordinary guest-proxy callers out;
+a same-user worker with shell access can still read the setting or file, so the boundary is
+worker isolation/policy, not the token (see Security). `/status.media` reports `tokenSource` (`setting` or `file`) and
+`tokenSetting: { present, valid }`, never the token; an invalid short/whitespace setting
+logs one warning and leaves the generated file as the source. The bot token still comes only
+from the integration settings.
 
 The send is direct, not through the outbox: the caller gets Telegram's result and the
 ordering with the following question card is deterministic. A bad path is rejected before
-the first upload, so a request never sends half an album because one file was missing. A
-file that changes between validation and upload is `409 MEDIA_FILE_CHANGED`, not a generic
-Telegram failure. After a successful album, each returned message id is recorded with the
+the first upload, so a request never sends half an album because one file was missing. The
+accepted bytes are snapshotted at validation; the service re-stats size, mtime, ctime and
+inode immediately before sending, and a change is `409 MEDIA_FILE_CHANGED`, not a generic
+Telegram failure or a 200 with stale bytes. After a successful album, each returned message id is recorded with the
 lead session, so a reply to any photo still reaches the lead. If the optional text message
 fails after the images, the response is `502 MEDIA_TEXT_FAILED` with `partial: true` and the
 image ids; after a text-only request it is `partial: false` with no `sent` object. Photos
@@ -847,10 +852,14 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   50 MB is a per-file `413`; more than ten images is refused; a Telegram refusal maps to
   `MEDIA_TELEGRAM_FAILED` with `telegram.status`; a text failure after the images is
   `MEDIA_TEXT_FAILED` with `partial: true`, while a text-only failure is `partial: false`
-  with no `sent`; a file changed after validation is `409 MEDIA_FILE_CHANGED`; a missing
-  media token is `403 MEDIA_LEAD_ONLY`; a missing bot token is `NO_TOKEN`; raw temp,
-  temp/opencode, Documents and the lead folder are allowed roots; the route is
-  bearer-protected and a reply to a sent image reaches the lead.
+  with no `sent`; a file changed after validation is `409 MEDIA_FILE_CHANGED` after a
+  re-stat, and the accepted bytes are snapshotted; a missing media token is
+  `403 MEDIA_LEAD_ONLY`; a short or whitespace setting warns and is reported in
+  `/status.media` while the file remains the source; a missing bot token is `NO_TOKEN`; raw
+  temp, temp/opencode, Documents and the lead folder are allowed roots; the route is
+  bearer-protected and a reply to a sent image reaches the lead. The `send-mockup.mjs` e2e
+  test runs through a fake host-proxy envelope and checks the script, query token, album
+  delivery and text follow-up.
 - Smoke: real loopback HTTP service + fake Telegram API + fake host callback; bind a lead
   through `POST /lead` and assert non-lead events/callbacks are ignored, commands and
   replies target the lead, `/new` is refused, the binding survives a restart, deleting the

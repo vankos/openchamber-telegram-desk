@@ -33,12 +33,26 @@ test('marks malformed tokens without exposing them', () => {
   assert.equal(settings.tokenLooksValid, false);
 });
 
-test('normalizes the lead-only media token and rejects weak values', () => {
+test('normalizes the lead-only media token and reports weak values', () => {
   const token = 'a'.repeat(32);
-  assert.equal(normalizeSettings({ 'media-token': ` ${token} ` }).mediaToken, token);
-  assert.equal(normalizeSettings({ 'media-token': 'short' }).mediaToken, null);
-  assert.equal(normalizeSettings({ 'media-token': 'has a space inside the token' }).mediaToken, null);
-  assert.equal(normalizeSettings({}).mediaToken, null);
+  const valid = normalizeSettings({ 'media-token': ` ${token} ` });
+  assert.equal(valid.mediaToken, token);
+  assert.equal(valid.mediaTokenPresent, true);
+  assert.equal(valid.mediaTokenInvalid, false);
+
+  const short = normalizeSettings({ 'media-token': 'short' });
+  assert.equal(short.mediaToken, null);
+  assert.equal(short.mediaTokenPresent, true);
+  assert.equal(short.mediaTokenInvalid, true);
+
+  const spaced = normalizeSettings({ 'media-token': 'has a space inside the token' });
+  assert.equal(spaced.mediaToken, null);
+  assert.equal(spaced.mediaTokenInvalid, true);
+
+  const absent = normalizeSettings({});
+  assert.equal(absent.mediaToken, null);
+  assert.equal(absent.mediaTokenPresent, false);
+  assert.equal(absent.mediaTokenInvalid, false);
 });
 
 test('maskToken shows only the numeric bot id', () => {

@@ -165,8 +165,47 @@ const inspectImage = async (rawPath, roots) => {
       mime: kind.mime,
       kind: kind.photo && stat.size <= MAX_PHOTO_BYTES ? 'photo' : 'document',
       bytes: stat.size,
+      stat: {
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        ctimeMs: stat.ctimeMs,
+        ino: stat.ino,
+        dev: stat.dev,
+      },
     },
   };
+};
+
+const sameFileStat = (before, after) => Boolean(
+  before
+  && after?.isFile?.()
+  && before.size === after.size
+  && before.mtimeMs === after.mtimeMs
+  && before.ctimeMs === after.ctimeMs
+  && before.ino === after.ino
+  && before.dev === after.dev,
+);
+
+const mediaFileChangedError = () => new MediaError(
+  'An image changed after it was validated; nothing was sent.',
+  { code: 'MEDIA_FILE_CHANGED', status: 409 },
+);
+
+/**
+ * Re-check the file immediately before the upload. The accepted bytes are the
+ * snapshot taken at validation, so a rename or in-place edit between validation
+ * and sending can never upload stale bytes with a 200.
+ */
+const assertUnchanged = async (items = []) => {
+  for (const item of items) {
+    let after;
+    try {
+      after = await fs.stat(item.path);
+    } catch {
+      throw mediaFileChangedError();
+    }
+    if (!sameFileStat(item.stat, after)) throw mediaFileChangedError();
+  }
 };
 
 const normalizeText = (value, field, limit) => {
@@ -247,6 +286,23 @@ const prepareRequest = async ({ images, caption, text, roots }) => {
       status: 413,
     });
   }
+  // Snapshot the accepted bytes once the total cap is known. A read followed
+  // by a stat must still match the validation stat; otherwise the caller gets
+  // a 409 instead of sending a mix of old and new files.
+  for (const item of items) {
+    let buffer;
+    let after;
+    try {
+      buffer = await fs.readFile(item.path);
+      after = await fs.stat(item.path);
+    } catch {
+      throw mediaFileChangedError();
+    }
+    if (!sameFileStat(item.stat, after) || buffer.length !== item.stat.size) {
+      throw mediaFileChangedError();
+    }
+    item.buffer = buffer;
+  }
   return {
     images: items,
     caption: normalizedCaption,
@@ -323,12 +379,14 @@ const createMediaSender = ({
     }
 
     const plan = await prepareRequest({ images, caption, text, roots });
+    await assertUnchanged(plan.images);
     const captionHtml = plan.caption ? escapeHtml(plan.caption) : null;
     const media = plan.images.map((item) => ({
       kind: 'path',
       path: item.path,
       name: item.name,
       mime: item.mime,
+      buffer: item.buffer,
       asDocument: item.kind === 'document',
     }));
 
@@ -433,6 +491,7 @@ module.exports = {
   MAX_TOTAL_BYTES,
   TEXT_LIMIT,
   MediaError,
+  assertUnchanged,
   createMediaSender,
   prepareRequest,
 };
