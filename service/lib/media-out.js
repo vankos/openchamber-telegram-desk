@@ -57,7 +57,11 @@ class MediaError extends Error {
 
 const isInside = (file, root) => {
   const relative = path.relative(root, file);
-  return Boolean(relative) && !relative.startsWith('..') && !path.isAbsolute(relative);
+  if (!relative || path.isAbsolute(relative)) return false;
+  // Only the parent directory itself is outside; a child named "..proof" is
+  // still inside the root. Symlinks and junctions are resolved before this
+  // check by realpath.
+  return relative !== '..' && !relative.startsWith(`..${path.sep}`);
 };
 
 const mimeForExtension = (file) => EXTENSION_MIME[path.extname(file).toLowerCase()] ?? null;

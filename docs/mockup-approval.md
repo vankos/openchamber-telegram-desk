@@ -73,8 +73,9 @@ Replace the setting, or delete the file and restart the service, to rotate the t
 - `TELEGRAM_DESK_ALLOW_INSECURE=1` bypasses the service bearer on loopback as an existing
   development escape hatch. `/media` still needs its media token, but do not use that mode on
   a shared machine.
-- `isInside` accepts a child named like `..proof` and resolves junction roots; both are
-  covered by tests. `media-out` itself does not contain a second path checker.
+- `media-out` has its own `isInside`, aligned with the reply-media checker: it accepts a
+  child named like `..proof`, resolves symlinks/junctions before containment, and `/media`
+  tests cover a `..proof.png` file and a Windows junction lead directory.
 
 ## Endpoint
 

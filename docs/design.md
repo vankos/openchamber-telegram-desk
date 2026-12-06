@@ -856,7 +856,7 @@ message or to the `/new` confirmation; the confirmation keeps only “The task w
   with no `sent`; a file changed after validation is `409 MEDIA_FILE_CHANGED` after a
   re-stat and SHA-256 re-check, and the accepted bytes are snapshotted; a file changed during
   send cannot replace that snapshot; a missing media token is `403 MEDIA_LEAD_ONLY`; a short,
-  too-long, whitespace-only or whitespace-containing setting warns and is reported in
+  too-long, whitespace-only or internal-whitespace setting warns and is reported in
   `/status.media` while the file remains the source (leading/trailing whitespace is trimmed;
   internal whitespace is invalid); `/status.media.tokenSetting` covers
   absent, invalid and valid settings; a missing bot token is `NO_TOKEN`; raw temp,

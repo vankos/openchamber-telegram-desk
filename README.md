@@ -13,7 +13,7 @@ inline **Chamber Control** menu for Now, Questions, Crew, Pulse and Lead.
 Status: v1.16.4. The design and the SDK constraints are in
 [`docs/design.md`](docs/design.md). The real-token checklist is in
 [`docs/smoke-test.md`](docs/smoke-test.md). The lead's mockup-approval workflow is in
-[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 335 tests.
+[`docs/mockup-approval.md`](docs/mockup-approval.md). The suite has 336 tests.
 
 Upgrading from 1.2.x asks for one re-approval in **Settings → Extensions**: the event
 subscription now includes `session-archived` (and `session-deleted` since 1.2.1), and
@@ -668,7 +668,7 @@ to delete its data folder.
 ```bash
 npm install
 npm run build     # rebuilds panel/main.js from panel/src/main.mjs
-npm test          # node:test unit + smoke tests (335 tests)
+npm test          # node:test unit + smoke tests (336 tests)
 npm run check     # manifest, packaged files, IIFE panel
 ```
 

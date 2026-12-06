@@ -911,6 +911,12 @@ test('smoke: /media sends mockup images to the primary chat and reports a missin
     assert.equal(h.media.photo.length, 1);
     assert.equal(h.media.photo[0].photo.path, await fs.realpath(raw));
 
+    const dotFile = path.join(shots, '..proof.png');
+    await fs.writeFile(dotFile, png);
+    const dotSent = await api(h.port, 'POST', mediaRoute, { images: [dotFile], caption: 'Dot child' });
+    assert.equal(dotSent.status, 200);
+    assert.equal(h.media.photo.length, 2);
+
     // A reply to an album item goes back to the lead as a normal session message.
     const replyTo = sent.body.images[0].messageId;
     await h.service.handleTelegramUpdate({
@@ -1025,6 +1031,35 @@ test('smoke: /media returns 409 when a file changes after validation', async () 
   } finally {
     await h.service.stop();
     await fs.rm(shots, { recursive: true, force: true });
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});
+
+test('smoke: /media accepts a Windows junction lead directory', {
+  skip: process.platform !== 'win32',
+}, async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-media-junction-'));
+  const target = await fs.mkdtemp(path.join(os.tmpdir(), 'td-media-junction-target-'));
+  const parent = await fs.mkdtemp(path.join(os.tmpdir(), 'td-media-junction-parent-'));
+  const link = path.join(parent, 'lead-link');
+  const file = path.join(target, 'junction.png');
+  await fs.writeFile(file, Buffer.from(
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+    'base64',
+  ));
+  await fs.symlink(target, link, 'junction');
+  const h = await createHarness(dir);
+  try {
+    assert.equal((await api(h.port, 'POST', '/lead', { sessionId: 'ses_seed' })).body.ok, true);
+    h.service.store.touchSession('ses_seed', { directory: link });
+    const response = await api(h.port, 'POST', `/media?mediaToken=${encodeURIComponent(h.mediaToken)}`, { images: [file] });
+    assert.equal(response.status, 200);
+    assert.equal(h.media.photo.length, 1);
+  } finally {
+    await h.service.stop();
+    await fs.rmdir(link);
+    await fs.rm(target, { recursive: true, force: true });
+    await fs.rm(parent, { recursive: true, force: true });
     await fs.rm(dir, { recursive: true, force: true });
   }
 });
