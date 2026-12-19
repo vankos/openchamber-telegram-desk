@@ -8,8 +8,6 @@ const path = require('node:path');
 
 const { Store } = require('../service/lib/store');
 const { createOutbox } = require('../service/lib/outbox');
-const { createMediaSender } = require('../service/lib/media-out');
-const { createTypedNotifier } = require('../service/lib/typed-notify');
 const { formatTurnFinished } = require('../service/lib/format');
 const { createOpenUiOutbound } = require('../service/lib/openui-outbound');
 const { createOpenUiTelegram } = require('../service/lib/openui-telegram');
@@ -41,9 +39,7 @@ const makeStack = async ({ renderer = async () => image() } = {}) => {
   const outbound = createOpenUiOutbound({ renderer, logger: silentLogger });
   const telegram = createOpenUiTelegram({ telegram: raw, outbound });
   const outbox = createOutbox({ store, telegram, logger: silentLogger, clock: () => 1_000_000 });
-  const media = createMediaSender({ telegram, store, logger: silentLogger, clock: () => 1_000_000 });
-  const typedNotify = createTypedNotifier({ media, store, logger: silentLogger, clock: () => 1_000_000 });
-  return { dir, store, raw, outbox, media, typedNotify };
+  return { dir, store, raw, outbox };
 };
 
 const assertNoProgram = (calls) => {
@@ -69,23 +65,6 @@ test('the result/outbox rich path drops rich and sends the block as a screenshot
   assert.equal(h.raw.calls.message.length, 0);
   assertNoProgram(h.raw.calls);
   assert.equal(h.store.state.outbox.length, 0);
-});
-
-test('a started/result/question typed notify renders every block', async () => {
-  const h = await makeStack();
-  for (const type of ['started', 'result', 'question']) {
-    await h.typedNotify.send({
-      chatId: 100,
-      type,
-      text: `Step ${type}\n${BLOCK}`,
-      roots: [os.tmpdir()],
-    });
-  }
-  assert.equal(h.raw.calls.photo.length, 3);
-  for (const call of h.raw.calls.photo) {
-    assert.match(call.captionPlain, /Step (started|result|question)/);
-  }
-  assertNoProgram(h.raw.calls);
 });
 
 test('a question or permission card keeps its keyboard on the clean text', async () => {

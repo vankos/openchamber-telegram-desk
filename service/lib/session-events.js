@@ -9,7 +9,7 @@ const {
   formatTurnFailed,
   formatQuestionUnavailable,
   formatPageQuestion,
-  formatLeadRemoved,
+  formatSelectionRemoved,
 } = require('./format');
 const {
   createFormState,
@@ -90,6 +90,10 @@ const createSessionEvents = ({
 
   const primary = () => store.state.primaryChatId;
 
+  // Cards for the selected session go to the chat that made the choice; before
+  // a choice they go to the primary chat.
+  const deliveryChat = () => store.selection()?.chatId ?? primary();
+
   const recordEvent = (request) => store.recordRecent({
     id: request.event.id,
     type: request.event.type,
@@ -104,7 +108,7 @@ const createSessionEvents = ({
   };
 
   const enqueue = (request, payload) => {
-    const chatId = primary();
+    const chatId = deliveryChat();
     if (!chatId) {
       markDelivery(request, 'failed', 'no primary chat');
       return false;
@@ -142,10 +146,11 @@ const createSessionEvents = ({
     store.touchSession(event.session.id, {
       title,
       parentId: event.session.parentId,
+      projectId: event.project?.id ?? current.projectId ?? null,
       directory: event.project.directory,
       ...(status ? { status } : {}),
     });
-    if (store.state.leadSessionId === event.session.id && title) store.setLeadTitle(title);
+    if (store.state.selection?.sessionId === event.session.id && title) store.setSelectionTitle(title);
   };
 
   const handleQuestionForm = async (request, ask) => {
@@ -154,7 +159,7 @@ const createSessionEvents = ({
     const form = existing ?? createFormState({
       sessionId: request.event.session.id,
       sessionTitle: request.content?.sessionTitle ?? null,
-      chatId: primary(),
+      chatId: deliveryChat(),
     }, ask);
     form.title = clip(ask.title || form.title, 300);
     form.sessionTitle = request.content?.sessionTitle ?? form.sessionTitle;
@@ -166,6 +171,7 @@ const createSessionEvents = ({
       form.answers = {};
       form.messageId = null;
       form.closed = false;
+      form.chatId = deliveryChat();
     }
     form.updatedAt = clock();
     store.state.forms[key] = form;
@@ -217,7 +223,7 @@ const createSessionEvents = ({
 
     const content = request.content;
     const ref = randomRef(10);
-    const chatId = primary();
+    const chatId = deliveryChat();
     if (!chatId) {
       markDelivery(request, 'failed', 'no primary chat');
       return;
@@ -262,15 +268,13 @@ const createSessionEvents = ({
   const notifyAllowed = (request) => {
     if (currentMode() === 'off') return { ok: false, reason: 'notify mode is off' };
     if (request.event.session.parentId) return { ok: false, reason: 'subagent session' };
+    // The selected session always reaches Telegram, even in active mode and
+    // even when its registry entry predates the first event.
+    if (store.state.selection?.sessionId === request.event.session.id) {
+      return { ok: true };
+    }
     if (currentMode() === 'active' && !store.isWatched(request.event.session.id)) {
       return { ok: false, reason: 'session is not active' };
-    }
-    // In single-lead mode only the bound lead can reach Telegram. The
-    // per-session and global anti-spam cooldowns would then suppress the one
-    // session the user explicitly chose, so they do not apply to the lead.
-    // Outbox pacing and Telegram 429 handling still protect the chat.
-    if (store.state.leadSessionId && request.event.session.id === store.state.leadSessionId) {
-      return { ok: true };
     }
     const now = clock();
     const recent = store.state.recentEvents.filter((entry) => entry.id !== request.event.id);
@@ -396,7 +400,7 @@ const createSessionEvents = ({
 
   const SESSION_DELETED_NOTE = 'The session was deleted in OpenChamber.';
   const SESSION_ARCHIVED_NOTE = 'The session was archived in OpenChamber.';
-  const NOT_LEAD_NOTE = 'This session is not the Telegram lead.';
+  const NOT_SELECTED_NOTE = 'This session is not the current Telegram selection.';
   const QUESTION_CLOSED_NOTE = 'Question answered or closed in OpenChamber.';
 
   const closeSessionCards = async (sessionId, note = SESSION_DELETED_NOTE) => {
@@ -455,13 +459,12 @@ const createSessionEvents = ({
   };
 
   /**
-   * The bound lead is gone. Drop its queued cards, close its open cards, clear the
-   * binding and tell the primary chat to choose a new lead. Delivery stays paused
-   * until someone picks another session; nothing is auto-selected. The binding is
-   * re-checked after the awaited card edits: a panel bind or clear that lands while
-   * this runs must win.
+   * The selected session is gone. Drop its queued cards, close its open cards,
+   * clear the selection and tell the chat that chose it to pick another one.
+   * The selection is re-checked after the awaited card edits: a menu choice that
+   * lands while this runs must win.
    */
-  const removeLead = async ({
+  const removeSelection = async ({
     sessionId,
     title = null,
     reason = 'deleted',
@@ -469,22 +472,23 @@ const createSessionEvents = ({
     offline = false,
     onDelivery = null,
   }) => {
-    const previous = store.leadSession();
-    if (previous.sessionId !== sessionId) return { removed: false, changed: true };
+    const previous = store.selection();
+    if (previous?.sessionId !== sessionId) return { removed: false, changed: true };
     store.forgetSession(sessionId);
     store.state.outbox = store.state.outbox.filter((item) => item.sessionId !== sessionId);
     store.touch();
     await closeSessionCards(sessionId, reason === 'archived' ? SESSION_ARCHIVED_NOTE : SESSION_DELETED_NOTE);
-    if (store.state.leadSessionId !== sessionId || store.state.leadSetAt !== previous.setAt) {
+    const current = store.selection();
+    if (current?.sessionId !== sessionId || current?.setAt !== previous.setAt) {
       return { removed: false, changed: true };
     }
-    store.clearLeadSession({ paused: true });
-    const chatId = primary();
+    store.clearSelection();
+    const chatId = previous.chatId ?? primary();
     if (!chatId) {
-      onDelivery?.('failed', 'no primary chat');
+      onDelivery?.('failed', 'no chat');
       return { removed: true, queued: false };
     }
-    const card = formatLeadRemoved({
+    const card = formatSelectionRemoved({
       title: title ?? previous.title,
       sessionId,
       reason,
@@ -501,21 +505,17 @@ const createSessionEvents = ({
     return { removed: true, queued: true };
   };
 
-  const removeLeadForEvent = (request, reason) => removeLead({
+  const removeSelectionForEvent = (request, reason) => removeSelection({
     sessionId: request.event.session.id,
-    title: store.leadSession().title,
+    title: store.selection()?.title,
     reason,
     eventId: request.event.id,
     onDelivery: (delivery, detail) => markDelivery(request, delivery, detail),
   });
 
-  // Used by startup validation, where no session event exists to mark as delivered.
-  const removeLeadSession = (options = {}) => removeLead(options);
-
   /**
    * Registry, watch, outbox and open cards of a session that no longer exists. This
-   * runs for every `session-deleted`, including non-lead sessions under a lead and
-   * every deletion while delivery is paused; only the notification is gated.
+   * runs for every `session-deleted`, including sessions that are not selected.
    */
   const cleanupDeletedSession = async (sessionId) => {
     // Remove it from /sessions at once. Queued cards are dropped first: they belong to a
@@ -530,8 +530,8 @@ const createSessionEvents = ({
 
   const handleSessionDeleted = async (request) => {
     const sessionId = request.event.session.id;
-    if (store.state.leadSessionId === sessionId) {
-      await removeLeadForEvent(request, 'deleted');
+    if (store.selection()?.sessionId === sessionId) {
+      await removeSelectionForEvent(request, 'deleted');
       return;
     }
     await cleanupDeletedSession(sessionId);
@@ -540,34 +540,35 @@ const createSessionEvents = ({
 
   const handleSessionArchived = async (request) => {
     const sessionId = request.event.session.id;
-    if (store.state.leadSessionId !== sessionId) {
+    if (store.selection()?.sessionId !== sessionId) {
       markDelivery(request, 'ignored');
       return;
     }
-    await removeLeadForEvent(request, 'archived');
+    await removeSelectionForEvent(request, 'archived');
   };
 
   /**
-   * Keep delivery consistent with the current binding: queued cards for other
-   * sessions are dropped, and (on a fresh bind) their open cards close with a note.
-   * Called after loading state and after the panel binds a lead.
+   * Keep delivery consistent with the current selection: queued cards for other
+   * sessions are dropped, and (on a fresh choice) their open cards close with a
+   * note. Called after loading state and after the menu selects a session.
    */
-  const enforceLead = async ({ closeCards = false } = {}) => {
-    const leadSessionId = store.state.leadSessionId;
-    if (!leadSessionId) return 0;
+  const enforceSelection = async ({ closeCards = false } = {}) => {
+    const selectedSessionId = store.selection()?.sessionId ?? null;
     const before = store.state.outbox.length;
-    store.state.outbox = store.state.outbox.filter((item) => !item.sessionId || item.sessionId === leadSessionId);
+    store.state.outbox = store.state.outbox.filter((item) => (
+      item.sessionId ? item.sessionId === selectedSessionId : true
+    ));
     if (store.state.outbox.length !== before) store.touch();
     if (closeCards) {
       const closing = [];
       for (const form of Object.values(store.state.forms)) {
-        if (form?.sessionId && form.sessionId !== leadSessionId && !form.closed) {
-          closing.push(closeForm(form, NOT_LEAD_NOTE));
+        if (form?.sessionId && form.sessionId !== selectedSessionId && !form.closed) {
+          closing.push(closeForm(form, NOT_SELECTED_NOTE));
         }
       }
       for (const permission of Object.values(store.state.permissions)) {
-        if (permission?.sessionId && permission.sessionId !== leadSessionId && !permission.closed) {
-          closing.push(closePermission(permission, NOT_LEAD_NOTE));
+        if (permission?.sessionId && permission.sessionId !== selectedSessionId && !permission.closed) {
+          closing.push(closePermission(permission, NOT_SELECTED_NOTE));
         }
       }
       await Promise.allSettled(closing);
@@ -583,20 +584,17 @@ const createSessionEvents = ({
     store.bump('events');
     recordEvent(request);
 
-    // With a lead, everything from another session is ignored before any handler can
-    // create a form, permission, ref, outbox item or registry entry. A paused binding
-    // (the lead was deleted or archived) ignores every event until a new lead is chosen.
-    // The one exception is session-deleted: a deleted session must leave the registry
-    // and stop receiving cards even when it is not the lead, so cleanup runs first and
-    // only delivery/notification stays gated.
-    const leadSessionId = store.state.leadSessionId;
-    const paused = !leadSessionId && store.state.leadPaused === true;
-    if (paused || (leadSessionId && request.event.session.id !== leadSessionId)) {
+    // Only the selected session may reach Telegram. Everything else is ignored
+    // before any handler can create a form, permission, ref, outbox item or
+    // registry entry. The one exception is session-deleted: a deleted session
+    // must leave the registry and stop receiving cards even when it is not
+    // selected, so cleanup runs first and only delivery/notification stays gated.
+    const selection = store.selection();
+    if (!selection?.sessionId || request.event.session.id !== selection.sessionId) {
       if (request.event.type === 'session-deleted') {
         await cleanupDeletedSession(request.event.session.id);
       }
-      const detail = paused ? 'lead removed, delivery paused' : 'not the Telegram lead';
-      markDelivery(request, 'ignored', detail);
+      markDelivery(request, 'ignored', selection?.sessionId ? 'not the selected session' : 'no session selected');
       store.bump('ignored');
       await store.flush();
       return { ok: true, ignored: true };
@@ -736,9 +734,9 @@ const createSessionEvents = ({
   return {
     handle,
     pendingCounts,
-    enforceLead,
+    enforceSelection,
     reconcileOpenCards,
-    removeLeadSession,
+    removeSelection,
     closeForm,
     closeFormsForSession,
     findPermissionByRef,

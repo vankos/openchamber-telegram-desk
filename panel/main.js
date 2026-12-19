@@ -1982,45 +1982,28 @@ ${GUEST_SCROLLBAR_CSS}
 ${UI_SIZE_CSS}
 ${GUEST_UI_LOOK_CSS}`;
 
-  // panel/src/lead-picker.mjs
-  var isTransientHostError = (error) => Boolean(error && (error.code === "HOST_TIMEOUT" || error.code === "HOST_UNAVAILABLE"));
-  var sessionListErrorText = (error) => {
-    if (!error) return "";
-    if (isTransientHostError(error)) {
-      return "The OpenChamber host did not answer in time; the sessions list will retry.";
-    }
-    if (error.code === "NO_SERVICE") return "The local service is not approved yet.";
-    if (error.code === "DISABLED") return "The extension is paused in Settings \u2192 Extensions.";
-    if (error.code === "SERVICE_FAILED") return "The local service failed to start. Check the OpenChamber logs.";
-    if (error.code === "REQUEST_FAILED") return "The service did not answer; it may have restarted.";
-    return error.message || String(error);
-  };
-
   // panel/src/main.mjs
   var host = connectHost();
   var $ = (id) => document.getElementById(id);
   var state = {
     status: null,
-    service: "starting",
     error: null,
+    reconnecting: false,
+    consecutiveErrors: 0,
     loading: false,
+    retrying: false,
     busy: /* @__PURE__ */ new Set(),
-    sessions: [],
-    sessionsLoading: false,
-    sessionsError: null,
-    leadSelectionTouched: false,
-    leadOptionsKey: "",
-    testResult: "",
-    pairResult: "",
-    notifyResult: "",
-    leadResult: "",
     voice: null,
     voiceError: null,
     voiceLoading: false,
     voiceConfigSaving: false,
     voiceConfigDirty: false,
-    crewNotifySaving: false,
-    lastLoadedAt: 0
+    voiceAttention: "ok",
+    lastLoadedAt: 0,
+    pendingRemoveId: null,
+    pendingRemoveInSettings: false,
+    removeTrigger: null,
+    expiredPairCode: null
   };
   var relative = (timestamp) => {
     if (!timestamp) return "never";
@@ -2044,13 +2027,16 @@ ${GUEST_UI_LOOK_CSS}`;
   };
   var setText2 = (id, text) => {
     const element = $(id);
-    if (element) element.textContent = text;
+    if (!element) return;
+    const next = String(text ?? "");
+    if (element.textContent !== next) element.textContent = next;
   };
   var setPill = (text, tone2) => {
     const element = $("service-pill");
     if (!element) return;
-    element.textContent = text;
-    element.className = `pill ${tone2}`;
+    if (element.textContent !== text) element.textContent = text;
+    const next = `pill ${tone2}`;
+    if (element.className !== next) element.className = next;
   };
   var show = (id, visible) => {
     const element = $(id);
@@ -2076,27 +2062,16 @@ ${GUEST_UI_LOOK_CSS}`;
     });
     return { status: response?.status ?? 0, body: readBody(response) };
   };
+  var isTransientHostError = (error) => Boolean(error && (error.code === "HOST_TIMEOUT" || error.code === "HOST_UNAVAILABLE"));
+  var canRetry = (error) => Boolean(error && ["HOST_TIMEOUT", "HOST_UNAVAILABLE", "REQUEST_FAILED", "SERVICE_FAILED"].includes(error.code));
   var serviceError = (error) => {
     if (!error) return "Unknown error";
     if (error.code === "NO_SERVICE") return "The local service is not approved yet. Allow it in Settings \u2192 Extensions \u2192 Telegram Desk.";
     if (error.code === "DISABLED") return "The extension is paused in Settings \u2192 Extensions.";
     if (error.code === "SERVICE_FAILED") return "The local service failed to start. Check the OpenChamber logs.";
     if (error.code === "REQUEST_FAILED") return "The service did not answer. It may have restarted.";
-    if (isTransientHostError(error)) return "OpenChamber host is busy; retrying\u2026";
+    if (error.code === "HOST_TIMEOUT" || error.code === "HOST_UNAVAILABLE") return "OpenChamber did not answer. The panel will keep retrying.";
     return error.message || String(error);
-  };
-  var setBusy = (key, value) => {
-    if (value) state.busy.add(key);
-    else state.busy.delete(key);
-    if (key === "test") $("test-button").disabled = value;
-    if (key === "pair") $("pair-button").disabled = value;
-    if (key === "notify") $("notify-mode").disabled = value;
-    if (key === "crew-notify") $("crew-notify-toggle").disabled = value;
-    if (key === "lead") {
-      $("lead-set-button").disabled = value;
-      $("lead-clear-button").disabled = value;
-      $("lead-session").disabled = value;
-    }
   };
   var setResult = (id, text, isError = false) => {
     const element = $(id);
@@ -2105,11 +2080,123 @@ ${GUEST_UI_LOOK_CSS}`;
     element.classList.toggle("hidden", !text);
     element.classList.toggle("error", Boolean(isError));
   };
+  var hasSnapshot = () => Boolean(state.status) && !state.error;
+  var isConfigured = () => Boolean(state.status?.configured) && state.status?.token?.looksValid !== false;
+  var effectiveChats = () => {
+    const list = state.status?.allowlist?.effective;
+    return Array.isArray(list) ? list.length : 0;
+  };
+  var updateVoiceActions = () => {
+    const input = $("voice-sidecar-url");
+    const value = input ? input.value.trim() : "";
+    const source = state.voice?.sidecar?.source;
+    const snapshot = hasSnapshot();
+    const save = $("voice-save-button");
+    if (save) save.disabled = !snapshot || state.voiceConfigSaving || !value;
+    const clear = $("voice-clear-button");
+    if (clear) clear.disabled = !snapshot || state.voiceConfigSaving || source !== "setting";
+    const refresh = $("voice-refresh-button");
+    if (refresh) {
+      refresh.disabled = !snapshot || state.voiceLoading;
+      refresh.textContent = state.voiceLoading ? "Refreshing\u2026" : "Refresh";
+    }
+  };
+  var updateActions = () => {
+    const snapshot = hasSnapshot();
+    const configured = snapshot && isConfigured();
+    const chats = effectiveChats();
+    const pairing = Boolean(state.status?.pairing);
+    const test = $("test-button");
+    if (test) {
+      test.disabled = !snapshot || !configured || chats === 0 || state.busy.has("test");
+    }
+    setText2("test-hint", !snapshot ? state.error ? "Unavailable until the service answers." : "Waiting for the service." : !configured ? "Add or fix the bot token first." : chats === 0 ? "Pair a chat before sending a test." : "Sends to every allowed chat, up to five.");
+    const pair = $("pair-button");
+    if (pair) {
+      pair.disabled = !snapshot || !configured || state.busy.has("pair");
+      pair.textContent = pairing ? "Create a new code" : "Create pairing code";
+      pair.classList.toggle("primary", Boolean(snapshot && configured && chats === 0 && !pairing));
+    }
+    const pairHint = $("pair-action-hint");
+    if (pairHint) {
+      const locked = snapshot && !configured;
+      pairHint.classList.toggle("hidden", !locked);
+      pairHint.textContent = locked ? "Add or fix the bot token first." : "";
+    }
+    const notify = $("notify-mode");
+    if (notify) notify.disabled = !snapshot || state.busy.has("notify");
+    const reset = $("notify-reset");
+    if (reset) reset.disabled = !snapshot || state.busy.has("notify");
+    updateVoiceActions();
+  };
+  var setBusy = (key, value) => {
+    if (value) state.busy.add(key);
+    else state.busy.delete(key);
+    updateActions();
+  };
+  var ICON_PATHS = {
+    question: "M8 2a6 6 0 1 0 0 12A6 6 0 0 0 8 2Zm-1.2 3.4a1.7 1.7 0 0 1 3.2.6c0 1.2-1.5 1.4-1.5 2.4M7.9 11.2v.1",
+    lock: "M4.8 7V5.2a3.2 3.2 0 0 1 6.4 0V7M3.5 7h9v6.5h-9zM8 9.5v2",
+    finished: "m3.5 8.5 3 3 6-7",
+    failed: "M4 4l8 8M12 4l-8 8",
+    started: "M6 3.5 12 8l-6 4.5z",
+    created: "M8 3v10M3 8h10",
+    archived: "M3 5h10v7.5H3zM2.5 3h11M6 7.5h4",
+    deleted: "M3.5 4h9M5.5 4V3h5v1M4.5 4l.5 9h6l.5-9M6.5 7v3M9.5 7v3",
+    remove: "M4 4l8 8M12 4l-8 8",
+    dot: "M8 6.8a1.2 1.2 0 1 0 0 2.4 1.2 1.2 0 0 0 0-2.4"
+  };
+  var createIcon = (name, size = 14) => {
+    const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    svg.setAttribute("viewBox", "0 0 16 16");
+    svg.setAttribute("width", String(size));
+    svg.setAttribute("height", String(size));
+    svg.setAttribute("aria-hidden", "true");
+    svg.setAttribute("focusable", "false");
+    const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
+    path.setAttribute("d", ICON_PATHS[name] || ICON_PATHS.dot);
+    path.setAttribute("fill", "none");
+    path.setAttribute("stroke", "currentColor");
+    path.setAttribute("stroke-width", "1.5");
+    path.setAttribute("stroke-linecap", "round");
+    path.setAttribute("stroke-linejoin", "round");
+    svg.append(path);
+    return svg;
+  };
+  var eventIconName = (type) => ({
+    "turn-finished": "finished",
+    "turn-failed": "failed",
+    "question-asked": "question",
+    "permission-asked": "lock",
+    "turn-started": "started",
+    "session-created": "created",
+    "session-archived": "archived",
+    "session-deleted": "deleted"
+  })[type] ?? "dot";
+  var deliveryBadge = (delivery) => ({
+    queued: { label: "Queued", tone: "" },
+    failed: { label: "Failed", tone: "error" },
+    suppressed: { label: "Not sent", tone: "warn" },
+    ignored: { label: "Not delivered", tone: "warn" }
+  })[delivery] ?? null;
   var renderSetup = (status) => {
     if (state.error) {
       show("setup-card", true);
-      setText2("setup-title", "The service is not reachable");
-      setText2("setup-body", serviceError(state.error));
+      setText2("setup-title", "The local service is not reachable");
+      let body = serviceError(state.error);
+      if (canRetry(state.error) && state.consecutiveErrors >= 3) {
+        body += " Reload the OpenChamber window; if it continues, restart the app.";
+      }
+      setText2("setup-body", body);
+      show("setup-note", false);
+      const retryable = canRetry(state.error);
+      show("setup-actions", retryable);
+      const retry = $("retry-button");
+      if (retry) {
+        retry.disabled = state.retrying;
+        retry.textContent = state.retrying ? "Retrying\u2026" : "Retry";
+        retry.classList.toggle("primary", retryable);
+      }
       return;
     }
     if (!status) {
@@ -2119,65 +2206,107 @@ ${GUEST_UI_LOOK_CSS}`;
     if (!status.configured) {
       show("setup-card", true);
       setText2("setup-title", "Add a bot token");
-      setText2("setup-body", "Open Settings \u2192 Integrations \u2192 Telegram Desk. Paste the BotFather token into \u201CBot token used by the service\u201D, then save by clicking outside the field. The API token field and Connect button are not used by this extension.");
+      setText2("setup-body", "Open Settings \u2192 Integrations \u2192 Telegram Desk. Paste the BotFather token into \u201CBot token\u201D, then save by clicking outside the field. The API token field and Connect button are not used by this extension.");
+      show("setup-note", true);
+      show("setup-actions", false);
       return;
     }
-    if (!status.token.looksValid) {
+    if (!status.token?.looksValid) {
       show("setup-card", true);
       setText2("setup-title", "The bot token does not look valid");
       setText2("setup-body", "Open Settings \u2192 Integrations \u2192 Telegram Desk \u2192 Bot token and paste the token from @BotFather again.");
+      show("setup-note", true);
+      show("setup-actions", false);
       return;
     }
     if (!status.service.hostAvailable) {
       show("setup-card", true);
       setText2("setup-title", "OpenChamber callback is unavailable");
       setText2("setup-body", "The service was started without OPENCHAMBER_HOST_CALLBACK_URL. Restart OpenChamber from the desktop or web app.");
+      show("setup-note", true);
+      show("setup-actions", false);
+      return;
+    }
+    if (state.reconnecting && state.consecutiveErrors >= 3) {
+      show("setup-card", true);
+      setText2("setup-title", "Reconnecting to the service");
+      setText2("setup-body", "The service stopped answering. If this continues, reload the OpenChamber window or restart the app.");
+      show("setup-note", false);
+      show("setup-actions", true);
+      const retry = $("retry-button");
+      if (retry) {
+        retry.disabled = state.retrying;
+        retry.textContent = state.retrying ? "Retrying\u2026" : "Retry";
+        retry.classList.add("primary");
+      }
       return;
     }
     show("setup-card", false);
   };
   var renderFacts = (status) => {
-    const service = status?.service ?? {};
-    setText2("fact-service", `${status?.version ?? "?"} \xB7 ${duration(service.uptimeMs ?? 0)} \xB7 ${service.settingsReady ? "settings ok" : "settings pending"}`);
-    setText2("fact-bot", status?.bot?.username ? `@${status.bot.username}` : status?.configured ? "checking\u2026" : "no token");
-    setText2("fact-poll", status?.service?.lastPollAt ? relative(status.service.lastPollAt) : "never");
-    setText2("fact-opencode", service.opencodeAvailable ? "available" : "event registry only");
-    const pending = status?.pending ?? { questions: 0, permissions: 0 };
+    if (!status) {
+      for (const id of ["fact-poll", "fact-pending", "fact-service", "fact-settings", "fact-opencode", "fact-outbox"]) {
+        setText2(id, "\u2014");
+      }
+      show("last-error", false);
+      return;
+    }
+    const service = status.service ?? {};
+    setText2("fact-poll", service.lastPollAt ? relative(service.lastPollAt) : "never");
+    const pending = status.pending ?? { questions: 0, permissions: 0 };
     setText2("fact-pending", `${pending.questions} question${pending.questions === 1 ? "" : "s"} \xB7 ${pending.permissions} permission${pending.permissions === 1 ? "" : "s"}`);
-    setText2("fact-outbox", `${service.outbox ?? 0} queued`);
-    const lastError = status?.service?.lastError;
+    setText2("fact-service", `${status.version ?? "?"} \xB7 ${duration(service.uptimeMs ?? 0)}`);
+    setText2("fact-settings", service.settingsReady ? "Ready" : "Starting");
+    setText2("fact-opencode", service.opencodeAvailable ? "Available" : "Not available");
+    setText2("fact-outbox", String(service.outbox ?? 0));
+    const lastError = service.lastError;
     if (lastError) {
       show("last-error", true);
       setText2("last-error", lastError.description || lastError.message || "Service error");
-    } else if (state.error) {
-      show("last-error", true);
-      setText2("last-error", serviceError(state.error));
     } else {
       show("last-error", false);
     }
   };
-  var renderPairing = (status) => {
-    const pairing = status?.pairing;
-    show("pair-code-box", Boolean(pairing));
-    if (pairing) {
-      setText2("pair-code", pairing.code);
-      setText2("pair-code-inline", pairing.code);
-      updateExpiry();
-    }
+  var openRemoveDialog = (id, trigger, inSettings = false) => {
+    const dialog = $("remove-dialog");
+    if (!dialog || dialog.open) return;
+    state.pendingRemoveId = id;
+    state.pendingRemoveInSettings = Boolean(inSettings);
+    state.removeTrigger = trigger;
+    setText2("remove-chat-id", String(id));
+    setText2("remove-dialog-title", inSettings ? "Remove pairing?" : "Remove chat?");
+    setText2("remove-dialog-text", inSettings ? "will stop being paired. The settings allowlist still allows it, so remove it in Settings \u2192 Integrations to revoke access." : "will stop receiving questions and permissions. Pair it again with a new code if needed.");
+    const confirm = $("remove-confirm");
+    if (confirm) confirm.textContent = inSettings ? "Remove pairing" : "Remove chat";
+    if (typeof dialog.showModal === "function") dialog.showModal();
+    else dialog.setAttribute("open", "");
+    $("remove-cancel")?.focus();
+  };
+  var closeRemoveDialog = () => {
+    const dialog = $("remove-dialog");
+    if (!dialog) return;
+    if (typeof dialog.close === "function" && dialog.open) dialog.close();
+    else dialog.removeAttribute("open");
+  };
+  var renderAllowlist = (status) => {
     const allowlist = status?.allowlist ?? { settings: [], paired: [], effective: [], primaryChatId: null };
     const list = $("allowlist");
+    if (!list) return;
     list.replaceChildren();
     const effective = Array.isArray(allowlist.effective) ? allowlist.effective : [];
     setText2("allowlist-count", `${effective.length} chat${effective.length === 1 ? "" : "s"}`);
     if (!effective.length) {
       const empty = document.createElement("li");
       empty.className = "muted small";
-      empty.textContent = "No allowed chats yet. Create a pairing code.";
+      empty.textContent = isConfigured() ? "No allowed chats yet. Create a pairing code." : "No allowed chats yet. Add or fix the bot token, then create a pairing code.";
       list.append(empty);
     }
+    const pairedIds = Array.isArray(allowlist.paired) ? allowlist.paired.map(Number) : [];
+    const settingsIds = Array.isArray(allowlist.settings) ? allowlist.settings.map(Number) : [];
+    const primaryId = allowlist.primaryChatId === null || allowlist.primaryChatId === void 0 ? null : Number(allowlist.primaryChatId);
     for (const rawId of effective) {
       const id = Number(rawId);
-      const paired = Array.isArray(allowlist.paired) && allowlist.paired.includes(id);
+      const paired = pairedIds.includes(id);
       const item = document.createElement("li");
       item.className = "chip";
       const label = document.createElement("span");
@@ -2185,61 +2314,150 @@ ${GUEST_UI_LOOK_CSS}`;
       item.append(label);
       const tag = document.createElement("span");
       tag.className = "tag";
-      tag.textContent = paired ? "paired" : "settings";
+      tag.textContent = paired ? "Paired" : "From settings";
       item.append(tag);
-      if (allowlist.primaryChatId === id) {
+      if (primaryId === id) {
         const primaryTag = document.createElement("span");
         primaryTag.className = "tag";
-        primaryTag.textContent = "events";
+        primaryTag.textContent = "Event chat";
         item.append(primaryTag);
       }
       if (paired) {
         const remove = document.createElement("button");
         remove.type = "button";
-        remove.textContent = "\xD7";
-        remove.title = `Remove ${id} from paired chats`;
-        remove.addEventListener("click", () => void removeChat(id));
+        remove.className = "chip-remove";
+        remove.setAttribute("aria-label", `Remove chat ${id}`);
+        remove.append(createIcon("remove", 12));
+        remove.addEventListener("click", () => openRemoveDialog(id, remove, settingsIds.includes(id)));
         item.append(remove);
       }
       list.append(item);
     }
-    setText2("primary-chat", allowlist.primaryChatId ? `Questions, permissions and turn notices go to chat ${allowlist.primaryChatId}. Commands work from every allowed chat.` : "No event chat yet. Pair a private chat to receive questions and permissions.");
+    setText2("primary-chat", primaryId === null ? "No event chat yet. Pair a private chat to receive questions and permissions." : `Events go to chat ${primaryId} until a session is selected.`);
+  };
+  var markPairExpired = (pairing) => {
+    state.expiredPairCode = pairing.code;
+    setText2("pair-code", "Expired");
+    setText2("pair-expiry", "");
+    show("pair-send", false);
+    show("pair-expired", true);
+    show("pair-replace", false);
+    $("pair-code-box")?.classList.add("expired");
+  };
+  var renderPairing = (status) => {
+    const pairing = status?.pairing ?? null;
+    show("pair-code-box", Boolean(pairing));
+    if (pairing) {
+      const expired = pairing.expiresAt <= Date.now();
+      setText2("pair-code", expired ? "Expired" : pairing.code);
+      setText2("pair-code-inline", pairing.code);
+      show("pair-send", !expired);
+      show("pair-expired", expired);
+      show("pair-replace", !expired);
+      const box = $("pair-code-box");
+      if (box) box.classList.toggle("expired", expired);
+      if (expired) state.expiredPairCode = pairing.code;
+      else {
+        state.expiredPairCode = null;
+        setText2("pair-expiry", "");
+        updateExpiry();
+      }
+    } else {
+      state.expiredPairCode = null;
+    }
+    renderAllowlist(status);
+    updateActions();
+  };
+  var updateExpiry = () => {
+    const pairing = state.status?.pairing;
+    if (!pairing) return;
+    const remaining = Math.max(0, pairing.expiresAt - Date.now());
+    if (remaining <= 0) {
+      if (state.expiredPairCode !== pairing.code) markPairExpired(pairing);
+      return;
+    }
+    setText2("pair-expiry", `expires in ${Math.floor(remaining / 6e4)}m ${Math.floor(remaining % 6e4 / 1e3)}s`);
+  };
+  var renderSelection = (status) => {
+    const selection2 = status?.selection ?? null;
+    const hasSelection = Boolean(selection2?.sessionId);
+    setText2("selection-state", hasSelection ? "Selected" : "No session");
+    if (!hasSelection) {
+      setText2("selection-current", "No session selected. Send /menu to the bot to choose a project and a session.");
+      setText2("selection-project", "\u2014");
+      setText2("selection-session", "\u2014");
+      setText2("selection-chat", "\u2014");
+      return;
+    }
+    const chat = selection2.chatId ? `chat ${selection2.chatId}` : "the event chat";
+    setText2("selection-current", `Questions, permissions and turn notices for ${selection2.title || selection2.sessionId} arrive in ${chat}.`);
+    setText2("selection-project", selection2.projectName || selection2.directory || "unknown");
+    setText2("selection-session", `${selection2.title || "Untitled"} \u2014 ${selection2.sessionId}`);
+    setText2("selection-chat", selection2.chatId ? String(selection2.chatId) : "event chat");
   };
   var renderNotify = (status) => {
     const preferences = status?.preferences;
     if (!preferences) return;
     const select = $("notify-mode");
-    if (select.value !== preferences.notifyMode) select.value = preferences.notifyMode;
-    const source = preferences.override ? "set here" : `from settings: ${preferences.setting}`;
-    setText2("notify-hint", `Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. The default is all. Current value: ${source}.`);
+    if (select && !state.busy.has("notify")) select.value = preferences.notifyMode;
+    const setting = preferences.setting || "all";
+    const source = preferences.override ? `set here (${preferences.notifyMode})` : `from the integration setting (${setting})`;
+    setText2("notify-hint", `Active means the session asked a question, requested permission, or was messaged from Telegram in the last 24 hours. Current: ${source}.`);
+    show("notify-actions", Boolean(preferences.override));
+    const reset = $("notify-reset");
+    if (reset) reset.textContent = `Use the integration setting (${setting})`;
   };
-  var renderCrewNotify = (status) => {
-    const notices = status?.crewNotices;
-    const toggle = $("crew-notify-toggle");
-    if (toggle && !state.crewNotifySaving) toggle.checked = notices ? notices.enabled !== false : true;
-    const lead = status?.lead;
-    if (!notices) {
-      setText2("crew-notify-hint", "When a Crew task finishes, send one prompt to the Telegram lead so it can tell you in its own words. Crew keeps the full report.");
+  var renderEvents = (status) => {
+    const events = Array.isArray(status?.events) ? status.events : [];
+    const list = $("events");
+    if (!list) return;
+    list.replaceChildren();
+    setText2("event-count", events.length ? `${events.length} shown` : "");
+    if (!events.length) {
+      const empty = document.createElement("li");
+      empty.className = "muted";
+      empty.textContent = "No events yet. Questions and permissions will appear here.";
+      list.append(empty);
       return;
     }
-    const when = notices.lastWakeAt ? `last wake ${relative(notices.lastWakeAt)}` : "no wake yet";
-    const wakes = notices.wakes ? ` \xB7 ${notices.wakes} wake${notices.wakes === 1 ? "" : "s"}` : "";
-    const noLead = notices.enabled && !lead?.sessionId ? " \xB7 no Telegram lead bound, nothing is sent" : "";
-    const error = notices.lastError ? ` \xB7 ${notices.lastError}` : "";
-    setText2("crew-notify-hint", `When a Crew task finishes, send one prompt to the Telegram lead so it can tell you in its own words. Crew keeps the full report. ${notices.enabled ? "On" : "Off"} \xB7 ${when}${wakes}${noLead}${error}`);
+    for (const event of events) {
+      const item = document.createElement("li");
+      const iconWrap = document.createElement("span");
+      iconWrap.className = "event-icon";
+      iconWrap.append(createIcon(eventIconName(event.type)));
+      item.append(iconWrap);
+      const main = document.createElement("div");
+      main.className = "event-main";
+      const title = document.createElement("div");
+      title.className = "event-title";
+      title.textContent = event.sessionTitle || event.sessionId || "Session";
+      const meta = document.createElement("div");
+      meta.className = "event-meta";
+      meta.textContent = `${String(event.type).replace(/-/g, " ")} \xB7 ${relative(event.at)}`;
+      main.append(title, meta);
+      item.append(main);
+      const badge = deliveryBadge(event.delivery || "received");
+      if (badge) {
+        const element = document.createElement("span");
+        element.className = `badge ${badge.tone}`.trim();
+        element.textContent = badge.label;
+        if (event.detail) element.title = String(event.detail);
+        item.append(element);
+      }
+      list.append(item);
+    }
   };
   var sidecarText = (sidecar) => {
     if (!sidecar) return "\u2014";
-    const stateText = sidecar.configured ? sidecar.up ? "up" : "down" : sidecar.up ? "not configured \xB7 default up" : "not configured";
-    const latency = Number.isFinite(sidecar.latencyMs) ? ` \xB7 ${sidecar.latencyMs} ms` : "";
-    return `${stateText}${latency}${sidecar.url ? ` \xB7 ${sidecar.url}` : ""}`;
+    if (!sidecar.configured) return "Not configured";
+    return sidecar.up ? `Up${Number.isFinite(sidecar.latencyMs) ? ` \xB7 ${sidecar.latencyMs} ms` : ""}` : "Down";
   };
-  var sidecarModelText = (sidecar) => {
+  var voiceSourceText = (sidecar) => {
     if (!sidecar) return "\u2014";
-    if (!sidecar.up) return sidecar.error || "unavailable";
-    const model = sidecar.model || "no model reported";
-    const uptime = Number.isFinite(sidecar.uptimeSeconds) ? ` \xB7 up ${duration(sidecar.uptimeSeconds * 1e3)}` : "";
-    return `${model}${uptime}`;
+    if (sidecar.source === "setting") return "Saved here";
+    if (sidecar.source === "env") return "Environment setting";
+    if (sidecar.source === "default") return "Default";
+    return sidecar.configured ? "Configured" : "Default";
   };
   var voiceTargetText = (voice) => {
     if (!voice) return "\u2014";
@@ -2247,40 +2465,40 @@ ${GUEST_UI_LOOK_CSS}`;
     if (voice.target === "openchamber") return voice.fallback ? "OpenChamber local (fallback)" : "OpenChamber local";
     return "Unavailable";
   };
-  var voiceSourceText = (sidecar) => {
-    if (!sidecar) return "\u2014";
-    if (sidecar.source === "setting") return "saved here";
-    if (sidecar.source === "env") return "VOICE_STT_URL";
-    if (sidecar.source === "default") return "default (not set)";
-    return sidecar.configured ? "configured" : "default (not set)";
-  };
   var voiceConfigHint = (sidecar) => {
-    if (!sidecar) return "The sidecar URL is saved by this extension; no env change or app restart is needed.";
-    if (sidecar.source === "setting") return "Saved here; it takes priority over VOICE_STT_URL. Clear it to go back to the env or the default.";
-    if (sidecar.source === "env") return "From VOICE_STT_URL. Save a URL here to override it without changing the environment.";
-    return "No URL set, so voice notes use OpenChamber local. Save one to send them to the GigaAM sidecar.";
+    if (!sidecar) return "The GigaAM sidecar URL is saved by this extension; no app restart is needed.";
+    if (sidecar.source === "setting") return "Saved here. Clear returns to the environment setting or the default.";
+    if (sidecar.source === "env") return "Using the environment setting. Save a URL here to override it.";
+    return "No URL saved. Save one to send voice notes to the GigaAM sidecar.";
   };
   var renderVoice = () => {
     const voice = state.voice;
     const sidecar = voice?.sidecar;
-    const button2 = $("voice-refresh-button");
-    if (button2) button2.disabled = state.voiceLoading;
+    const issue = Boolean(state.voiceError || voice?.error || sidecar?.configured && !sidecar?.up);
+    const summary = $("voice-summary");
+    if (summary) {
+      let text2 = "Checking\u2026";
+      if (state.voiceError) text2 = "Status unavailable";
+      else if (!voice) text2 = "Checking\u2026";
+      else if (voice.error) text2 = "Status unavailable";
+      else if (!sidecar) text2 = "OpenChamber local";
+      else if (sidecar.configured) text2 = sidecar.up ? `GigaAM sidecar \xB7 up${Number.isFinite(sidecar.latencyMs) ? ` \xB7 ${sidecar.latencyMs} ms` : ""}` : "GigaAM sidecar \xB7 down";
+      else text2 = "OpenChamber local";
+      if (summary.textContent !== text2) summary.textContent = text2;
+      summary.classList.toggle("issue", issue);
+    }
     setText2("voice-sidecar", sidecarText(sidecar));
     setText2("voice-source", voiceSourceText(sidecar));
-    setText2("voice-sidecar-model", sidecarModelText(sidecar));
     setText2("voice-target", voiceTargetText(voice));
-    setText2("voice-model", voice?.model || voice?.status?.activeModel || "\u2014");
+    setText2("voice-model", voice?.model || "\u2014");
     const input = $("voice-sidecar-url");
     if (input) {
       input.disabled = state.voiceConfigSaving;
-      if (document.activeElement !== input && !state.voiceConfigDirty) {
-        input.value = sidecar && sidecar.source !== "default" ? sidecar.url : "";
+      if (document.activeElement !== input && !state.voiceConfigDirty && !state.voiceConfigSaving) {
+        const nextUrl = sidecar && sidecar.source !== "default" ? sidecar.url || "" : "";
+        if (input.value !== nextUrl) input.value = nextUrl;
       }
     }
-    const save = $("voice-save-button");
-    if (save) save.disabled = state.voiceConfigSaving;
-    const clear = $("voice-clear-button");
-    if (clear) clear.disabled = state.voiceConfigSaving;
     setText2("voice-config-hint", voiceConfigHint(sidecar));
     const last = voice?.lastTranscript;
     const meta = $("voice-last-meta");
@@ -2299,21 +2517,124 @@ ${GUEST_UI_LOOK_CSS}`;
       if (text) text.textContent = "";
       if (meta) meta.textContent = "No voice note transcribed since the service started.";
     }
-    if (state.voiceError) setResult("voice-result", state.voiceError, true);
-    else if (voice?.error) setResult("voice-result", voice.error, true);
-    else setResult("voice-result", "");
+    if (state.voiceError) {
+      setResult("voice-result", state.voiceError, true);
+    } else if (voice?.error) {
+      setResult("voice-result", voice.error, true);
+    } else if (sidecar?.configured && !sidecar.up) {
+      setResult("voice-result", sidecar.error || "The GigaAM sidecar is not answering. Voice notes fall back to OpenChamber local.", true);
+    } else {
+      setResult("voice-result", "");
+    }
+    if (issue && state.voiceAttention !== "issue") {
+      state.voiceAttention = "issue";
+      const details = $("voice-card");
+      if (details) details.open = true;
+    } else if (!issue) {
+      state.voiceAttention = "ok";
+    }
+    updateVoiceActions();
+  };
+  var renderStatus = (status) => {
+    state.status = status;
+    const usable = Boolean(status) && !state.error;
+    if (state.error) {
+      setPill("not reachable", "error");
+      setText2("subtitle", "Status unavailable");
+    } else if (!status) {
+      setPill("starting", "neutral");
+      setText2("subtitle", "Connecting to the local service\u2026");
+    } else if (state.reconnecting) {
+      setPill("reconnecting", "warning");
+      setText2("subtitle", `Last update ${relative(state.lastLoadedAt)}`);
+    } else if (!status.configured) {
+      setPill("needs token", "warning");
+      setText2("subtitle", "Waiting for a bot token");
+    } else if (status.token?.looksValid === false) {
+      setPill("token invalid", "warning");
+      setText2("subtitle", "Fix the bot token in Settings \u2192 Integrations");
+    } else if (status.bot?.username) {
+      setPill("connected", "success");
+      setText2("subtitle", `@${status.bot.username}`);
+    } else {
+      setPill("connecting", "warning");
+      setText2("subtitle", "Bot token saved; connecting to Telegram\u2026");
+    }
+    for (const element of document.querySelectorAll(".requires-snapshot")) {
+      element.classList.toggle("hidden", !usable);
+    }
+    renderSetup(status);
+    renderFacts(usable ? status : null);
+    if (usable) {
+      renderPairing(status);
+      renderSelection(status);
+      renderNotify(status);
+      renderEvents(status);
+    }
+    updateActions();
+    const pending = usable ? status.pending ?? { questions: 0, permissions: 0 } : { questions: 0, permissions: 0 };
+    const count = (pending.questions ?? 0) + (pending.permissions ?? 0);
+    if (typeof host.setBadge === "function") {
+      host.setBadge(count > 0 ? count : null).catch(() => {
+      });
+    }
+  };
+  var loadStatus = async () => {
+    if (state.loading) return;
+    if (document.hidden) return;
+    state.loading = true;
+    try {
+      const result = await request("GET", "/status");
+      if (result.status === 200 && result.body.ok !== false) {
+        state.error = null;
+        state.reconnecting = false;
+        state.consecutiveErrors = 0;
+        state.lastLoadedAt = Date.now();
+        renderStatus(result.body);
+        if (!state.voice && !state.voiceError) void loadVoiceStatus();
+      } else {
+        state.consecutiveErrors += 1;
+        state.error = { message: result.body.error || `HTTP ${result.status}` };
+        state.reconnecting = false;
+        renderStatus(state.status);
+      }
+    } catch (error) {
+      state.consecutiveErrors += 1;
+      if (isTransientHostError(error) && state.status) {
+        state.error = null;
+        state.reconnecting = true;
+        renderStatus(state.status);
+      } else {
+        state.error = error;
+        state.reconnecting = false;
+        renderStatus(state.status);
+      }
+    } finally {
+      state.loading = false;
+    }
+  };
+  var retryStatus = async () => {
+    if (state.retrying) return;
+    state.retrying = true;
+    renderSetup(state.status);
+    try {
+      await loadStatus();
+    } finally {
+      state.retrying = false;
+      renderSetup(state.status);
+    }
   };
   var loadVoiceStatus = async () => {
     if (state.voiceLoading || document.hidden) return;
+    if (!state.status || state.error) return;
     state.voiceLoading = true;
-    renderVoice();
+    updateVoiceActions();
     try {
       const result = await request("GET", "/voice-status");
       if (result.status === 200 && result.body.ok) {
         state.voice = result.body.voice;
         state.voiceError = null;
       } else {
-        state.voice = null;
         state.voiceError = result.body.error || `HTTP ${result.status}`;
       }
     } catch (error) {
@@ -2325,6 +2646,20 @@ ${GUEST_UI_LOOK_CSS}`;
   };
   var saveVoiceConfig = async (url) => {
     if (state.voiceConfigSaving) return;
+    if (url !== null) {
+      const value = String(url).trim();
+      if (!value) {
+        setResult("voice-config-result", "Enter a URL, or use Clear.", true);
+        return;
+      }
+      try {
+        const parsed = new URL(value);
+        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") throw new Error("scheme");
+      } catch {
+        setResult("voice-config-result", "Enter a full http:// or https:// URL.", true);
+        return;
+      }
+    }
     state.voiceConfigSaving = true;
     setResult("voice-config-result", "Saving\u2026");
     renderVoice();
@@ -2334,7 +2669,7 @@ ${GUEST_UI_LOOK_CSS}`;
         if (result.body.voice) state.voice = result.body.voice;
         state.voiceError = null;
         state.voiceConfigDirty = false;
-        setResult("voice-config-result", url ? "Saved. Voice notes use this sidecar; Clear returns to the env or the default." : "Cleared. Using VOICE_STT_URL or the default URL.");
+        setResult("voice-config-result", url ? "Saved." : "Cleared.");
       } else {
         setResult("voice-config-result", result.body.error || `HTTP ${result.status}`, true);
       }
@@ -2345,257 +2680,8 @@ ${GUEST_UI_LOOK_CSS}`;
       renderVoice();
     }
   };
-  var renderLeadSessionsStatus = () => {
-    const status = $("lead-sessions-status");
-    const retry = $("lead-retry-button");
-    if (!status || !retry) return;
-    const message = state.sessionsError ? sessionListErrorText(state.sessionsError) : "";
-    status.textContent = message;
-    status.classList.toggle("hidden", !message);
-    retry.classList.toggle("hidden", !message);
-    retry.disabled = state.sessionsLoading;
-  };
-  var renderLeadSessions = () => {
-    const select = $("lead-session");
-    if (!select) return;
-    const currentValue = select.value;
-    const lead = state.status?.lead ?? null;
-    const sessions = Array.isArray(state.sessions) ? [...state.sessions] : [];
-    if (lead?.sessionId && !sessions.some((session) => session.id === lead.sessionId)) {
-      sessions.unshift({ id: lead.sessionId, title: lead.title || lead.sessionId, status: "unknown" });
-    }
-    const optionsKey = JSON.stringify([
-      lead?.sessionId ?? null,
-      state.sessionsError ? "error" : "ok",
-      sessions.map((session) => [session.id, session.title ?? null, session.status ?? null])
-    ]);
-    if (optionsKey === state.leadOptionsKey) {
-      if (sessions.some((session) => session.id === currentValue)) select.value = currentValue;
-      renderLeadSessionsStatus();
-      return;
-    }
-    state.leadOptionsKey = optionsKey;
-    select.replaceChildren();
-    if (!sessions.length) {
-      const option = document.createElement("option");
-      option.value = "";
-      option.textContent = state.sessionsError ? "Sessions unavailable \u2014 Retry" : "No sessions known yet";
-      select.append(option);
-      renderLeadSessionsStatus();
-      return;
-    }
-    for (const session of sessions) {
-      const option = document.createElement("option");
-      option.value = session.id;
-      const title = session.title || session.id;
-      option.textContent = `${title} \u2014 ${session.id}${session.status ? ` (${session.status})` : ""}`;
-      select.append(option);
-    }
-    const preferred = state.leadSelectionTouched ? currentValue : lead?.sessionId || currentValue;
-    const desired = sessions.some((session) => session.id === preferred) ? preferred : lead?.sessionId || sessions[0].id;
-    select.value = desired;
-    renderLeadSessionsStatus();
-  };
-  var renderLead = (status) => {
-    const lead = status?.lead ?? { sessionId: null, title: null, setAt: null, paused: false };
-    const hasLead = Boolean(lead.sessionId);
-    setText2("lead-state", lead.paused ? "paused" : hasLead ? "active" : "no lead");
-    if (lead.paused) {
-      setText2("lead-current", "The previous lead was removed, so delivery is paused. Choose a new lead to resume events.");
-    } else if (hasLead) {
-      setText2("lead-current", `Events, commands and replies target ${lead.title || lead.sessionId} (${lead.sessionId}).`);
-    } else {
-      setText2("lead-current", "No lead is set. Events from every session follow the notification mode.");
-    }
-    const clear = $("lead-clear-button");
-    if (clear) clear.disabled = !hasLead && !lead.paused;
-    renderLeadSessions();
-  };
-  var loadSessions = async () => {
-    if (state.sessionsLoading || document.hidden) return;
-    state.sessionsLoading = true;
-    renderLeadSessionsStatus();
-    try {
-      const result = await request("GET", "/sessions");
-      if (result.status === 200 && result.body.ok !== false) {
-        state.sessions = Array.isArray(result.body.sessions) ? result.body.sessions : [];
-        state.sessionsError = null;
-      } else {
-        state.sessionsError = { message: result.body.error || `HTTP ${result.status}` };
-      }
-    } catch (error) {
-      state.sessionsError = error;
-    } finally {
-      state.sessionsLoading = false;
-      renderLeadSessions();
-    }
-  };
-  var setLead = async () => {
-    const sessionId = $("lead-session").value;
-    if (!sessionId) {
-      setResult("lead-result", "Choose a session first.", true);
-      return;
-    }
-    setBusy("lead", true);
-    setResult("lead-result", "Saving\u2026");
-    try {
-      const result = await request("POST", "/lead", { sessionId });
-      if (result.status === 200 && result.body.ok) {
-        setResult("lead-result", "The Telegram lead is set.");
-        await loadStatus();
-        await loadSessions();
-      } else {
-        setResult("lead-result", result.body.error || `HTTP ${result.status}`, true);
-      }
-    } catch (error) {
-      setResult("lead-result", serviceError(error), true);
-    } finally {
-      setBusy("lead", false);
-      renderLead(state.status);
-    }
-  };
-  var clearLead = async () => {
-    setBusy("lead", true);
-    setResult("lead-result", "Saving\u2026");
-    try {
-      const result = await request("POST", "/lead", { sessionId: null });
-      if (result.status === 200 && result.body.ok) {
-        setResult("lead-result", "Lead cleared. Events follow the notification mode again.");
-        await loadStatus();
-      } else {
-        setResult("lead-result", result.body.error || `HTTP ${result.status}`, true);
-      }
-    } catch (error) {
-      setResult("lead-result", serviceError(error), true);
-    } finally {
-      setBusy("lead", false);
-      renderLead(state.status);
-    }
-  };
-  var eventIcon = (type) => ({
-    "turn-finished": "\u2705",
-    "turn-failed": "\u274C",
-    "question-asked": "\u2753",
-    "permission-asked": "\u{1F510}",
-    "turn-started": "\u{1F7E1}",
-    "session-created": "\u{1F195}"
-  })[type] ?? "\u2022";
-  var renderEvents = (status) => {
-    const events = Array.isArray(status?.events) ? status.events : [];
-    const list = $("events");
-    list.replaceChildren();
-    setText2("event-count", events.length ? `${events.length} shown` : "");
-    if (!events.length) {
-      const empty = document.createElement("li");
-      empty.className = "muted";
-      empty.textContent = "No events yet. Questions and permissions will appear here.";
-      list.append(empty);
-      return;
-    }
-    for (const event of events) {
-      const item = document.createElement("li");
-      const icon2 = document.createElement("span");
-      icon2.className = "event-icon";
-      icon2.textContent = eventIcon(event.type);
-      item.append(icon2);
-      const main = document.createElement("div");
-      main.className = "event-main";
-      const title = document.createElement("div");
-      title.className = "event-title";
-      title.textContent = event.sessionTitle || event.sessionId || "Session";
-      const meta = document.createElement("div");
-      meta.className = "event-meta";
-      meta.textContent = `${String(event.type).replace(/-/g, " ")} \xB7 ${relative(event.at)}`;
-      main.append(title, meta);
-      item.append(main);
-      const badge = document.createElement("span");
-      const delivery = event.delivery || "received";
-      badge.className = `badge ${delivery === "sent" ? "sent" : delivery === "failed" ? "failed" : delivery === "suppressed" ? "suppressed" : ""}`;
-      badge.textContent = delivery === "queued" ? "queued" : delivery;
-      item.append(badge);
-      list.append(item);
-    }
-  };
-  var renderStatus = (status) => {
-    state.status = status;
-    const configured = Boolean(status?.configured);
-    if (state.error) {
-      setPill("not reachable", "error");
-      setText2("subtitle", serviceError(state.error));
-    } else if (!configured) {
-      setPill("needs token", "warning");
-      setText2("subtitle", "Waiting for a bot token in Settings \u2192 Integrations");
-    } else if (status?.bot?.username) {
-      setPill("connected", "success");
-      setText2("subtitle", `@${status.bot.username} \xB7 long polling active`);
-    } else {
-      setPill("connecting", "warning");
-      setText2("subtitle", "Token saved; connecting to Telegram\u2026");
-    }
-    setText2("version", `Telegram Desk ${status?.version ?? ""}`.trim());
-    renderSetup(status);
-    renderFacts(status);
-    renderPairing(status);
-    renderLead(status);
-    renderNotify(status);
-    renderCrewNotify(status);
-    renderEvents(status);
-    const pending = status?.pending ?? { questions: 0, permissions: 0 };
-    const count = (pending.questions ?? 0) + (pending.permissions ?? 0);
-    if (typeof host.setBadge === "function") {
-      host.setBadge(count > 0 ? count : null).catch(() => {
-      });
-    }
-  };
-  var updateExpiry = () => {
-    const pairing = state.status?.pairing;
-    if (!pairing) return;
-    const remaining = Math.max(0, pairing.expiresAt - Date.now());
-    if (remaining <= 0) {
-      setText2("pair-expiry", "expired");
-      return;
-    }
-    setText2("pair-expiry", `expires in ${Math.floor(remaining / 6e4)}m ${Math.floor(remaining % 6e4 / 1e3)}s`);
-  };
-  var loadStatus = async () => {
-    if (state.loading) return;
-    if (document.hidden) return;
-    state.loading = true;
-    try {
-      const result = await request("GET", "/status");
-      if (result.status === 200 && result.body.ok !== false) {
-        state.error = null;
-        renderStatus(result.body);
-      } else {
-        state.error = { message: result.body.error || `HTTP ${result.status}` };
-        renderStatus(state.status);
-      }
-    } catch (error) {
-      if (isTransientHostError(error) && state.status) {
-        state.error = null;
-        renderStatus(state.status);
-      } else {
-        state.error = error;
-        renderStatus(state.status);
-      }
-    } finally {
-      state.loading = false;
-      state.lastLoadedAt = Date.now();
-    }
-  };
-  var refreshServiceState = async () => {
-    if (typeof host.serviceStatus !== "function") {
-      state.service = "unknown";
-      return;
-    }
-    try {
-      const result = await host.serviceStatus();
-      state.service = result?.status ?? "unknown";
-    } catch {
-      state.service = "unavailable";
-    }
-  };
   var sendTest = async () => {
+    if (state.busy.has("test") || !hasSnapshot()) return;
     setBusy("test", true);
     setResult("test-result", "Sending\u2026");
     try {
@@ -2615,14 +2701,17 @@ ${GUEST_UI_LOOK_CSS}`;
     }
   };
   var createPairCode = async () => {
+    if (state.busy.has("pair") || !hasSnapshot() || !isConfigured()) return;
     setBusy("pair", true);
-    setResult("pair-result", "");
+    setResult("pair-result", "Creating\u2026");
     try {
       const result = await request("POST", "/pair/code");
       if (result.status === 200 && result.body.ok) {
-        if (state.status) state.status.pairing = { code: result.body.code, expiresAt: result.body.expiresAt };
-        renderPairing(state.status);
-        setResult("pair-result", `Send /start ${result.body.code} to the bot in a private chat.`);
+        if (state.status) {
+          state.status.pairing = { code: result.body.code, expiresAt: result.body.expiresAt };
+          renderPairing(state.status);
+        }
+        setResult("pair-result", "");
         await loadStatus();
       } else {
         setResult("pair-result", result.body.error || `HTTP ${result.status}`, true);
@@ -2633,25 +2722,48 @@ ${GUEST_UI_LOOK_CSS}`;
       setBusy("pair", false);
     }
   };
-  var removeChat = async (id) => {
+  var confirmRemove = async () => {
+    const id = state.pendingRemoveId;
+    if (id === null || id === void 0) return;
+    const inSettings = state.pendingRemoveInSettings;
+    const confirm = $("remove-confirm");
+    const cancel = $("remove-cancel");
+    if (confirm) {
+      confirm.disabled = true;
+      confirm.textContent = inSettings ? "Removing pairing\u2026" : "Removing\u2026";
+    }
+    if (cancel) cancel.disabled = true;
     try {
       const result = await request("POST", "/allowlist/remove", { id });
       if (result.status !== 200 || !result.body.ok) {
+        closeRemoveDialog();
         setResult("pair-result", result.body.error || `HTTP ${result.status}`, true);
         return;
       }
       if (result.body.status) renderStatus(result.body.status);
-      setResult("pair-result", `Removed ${id} from paired chats.`);
+      state.removeTrigger = null;
+      closeRemoveDialog();
+      $("pair-button")?.focus();
+      setResult("pair-result", inSettings ? `Removed the pairing for chat ${id}. It is still allowed by Settings \u2192 Integrations.` : `Removed chat ${id}.`);
     } catch (error) {
+      closeRemoveDialog();
       setResult("pair-result", serviceError(error), true);
+    } finally {
+      if (confirm) {
+        confirm.disabled = false;
+        confirm.textContent = "Remove chat";
+      }
+      if (cancel) cancel.disabled = false;
     }
   };
   var changeNotifyMode = async () => {
-    const mode = $("notify-mode").value;
+    if (state.busy.has("notify") || !hasSnapshot()) return;
+    const select = $("notify-mode");
+    if (!select) return;
     setBusy("notify", true);
     setResult("notify-result", "Saving\u2026");
     try {
-      const result = await request("POST", "/notify-mode", { mode });
+      const result = await request("POST", "/notify-mode", { mode: select.value });
       if (result.status === 200 && result.body.ok) {
         setResult("notify-result", "Saved.");
         await loadStatus();
@@ -2662,49 +2774,39 @@ ${GUEST_UI_LOOK_CSS}`;
       setResult("notify-result", serviceError(error), true);
     } finally {
       setBusy("notify", false);
+      renderNotify(state.status);
     }
   };
-  var changeCrewNotify = async () => {
-    if (state.crewNotifySaving) return;
-    const toggle = $("crew-notify-toggle");
-    const enabled = Boolean(toggle?.checked);
-    state.crewNotifySaving = true;
-    setBusy("crew-notify", true);
-    setResult("crew-notify-result", "Saving\u2026");
+  var resetNotifyMode = async () => {
+    if (state.busy.has("notify") || !hasSnapshot()) return;
+    setBusy("notify", true);
+    setResult("notify-result", "Saving\u2026");
     try {
-      const result = await request("POST", "/crew-notify", { enabled });
+      const result = await request("POST", "/notify-mode", { mode: null });
       if (result.status === 200 && result.body.ok) {
-        if (state.status) state.status.crewNotices = result.body.crewNotices;
-        setResult("crew-notify-result", enabled ? "On. The Telegram lead will be prompted when Crew tasks finish." : "Off. Crew completions stay in Crew.");
-        renderCrewNotify(state.status);
+        setResult("notify-result", "Using the integration setting.");
         await loadStatus();
       } else {
-        setResult("crew-notify-result", result.body.error || `HTTP ${result.status}`, true);
-        if (toggle) toggle.checked = !enabled;
+        setResult("notify-result", result.body.error || `HTTP ${result.status}`, true);
       }
     } catch (error) {
-      setResult("crew-notify-result", serviceError(error), true);
-      if (toggle) toggle.checked = !enabled;
+      setResult("notify-result", serviceError(error), true);
     } finally {
-      state.crewNotifySaving = false;
-      setBusy("crew-notify", false);
+      setBusy("notify", false);
+      renderNotify(state.status);
     }
   };
   var bind = () => {
     $("test-button").addEventListener("click", () => void sendTest());
     $("pair-button").addEventListener("click", () => void createPairCode());
     $("notify-mode").addEventListener("change", () => void changeNotifyMode());
-    $("crew-notify-toggle").addEventListener("change", () => void changeCrewNotify());
-    $("lead-set-button").addEventListener("click", () => void setLead());
-    $("lead-clear-button").addEventListener("click", () => void clearLead());
-    $("lead-retry-button").addEventListener("click", () => void loadSessions());
-    $("lead-session").addEventListener("change", () => {
-      state.leadSelectionTouched = true;
-    });
+    $("notify-reset").addEventListener("click", () => void resetNotifyMode());
+    $("retry-button").addEventListener("click", () => void retryStatus());
     $("voice-refresh-button").addEventListener("click", () => void loadVoiceStatus());
     const saveVoiceFromInput = () => {
       const input = $("voice-sidecar-url");
-      void saveVoiceConfig(input ? input.value.trim() || null : null);
+      if (!input) return;
+      void saveVoiceConfig(input.value.trim());
     };
     $("voice-save-button").addEventListener("click", saveVoiceFromInput);
     $("voice-sidecar-url").addEventListener("keydown", (event) => {
@@ -2720,11 +2822,23 @@ ${GUEST_UI_LOOK_CSS}`;
     });
     $("voice-sidecar-url").addEventListener("input", () => {
       state.voiceConfigDirty = true;
+      updateVoiceActions();
+    });
+    $("voice-card").addEventListener("toggle", () => {
+      if ($("voice-card")?.open) void loadVoiceStatus();
+    });
+    $("remove-cancel").addEventListener("click", closeRemoveDialog);
+    $("remove-confirm").addEventListener("click", () => void confirmRemove());
+    $("remove-dialog").addEventListener("close", () => {
+      state.pendingRemoveId = null;
+      state.pendingRemoveInSettings = false;
+      const trigger = state.removeTrigger;
+      state.removeTrigger = null;
+      trigger?.focus?.();
     });
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) {
         void loadStatus();
-        void loadSessions();
         void loadVoiceStatus();
       }
     });
@@ -2735,6 +2849,7 @@ ${GUEST_UI_LOOK_CSS}`;
     } catch {
     }
     document.body.dataset.theme = ctx?.theme?.mode ?? "light";
+    document.body.dataset.surface = ctx?.surface ?? "panel";
   });
   if (typeof host.onServiceEvent === "function") {
     host.onServiceEvent((event) => {
@@ -2742,11 +2857,10 @@ ${GUEST_UI_LOOK_CSS}`;
     });
   }
   bind();
-  void refreshServiceState().then(() => loadStatus());
-  void loadSessions();
-  void loadVoiceStatus();
-  setInterval(() => void loadStatus(), 3e3);
-  setInterval(() => void loadSessions(), 3e4);
-  setInterval(() => void loadVoiceStatus(), 3e4);
+  void loadStatus();
+  setInterval(() => void loadStatus(), 5e3);
+  setInterval(() => {
+    if (state.status && !state.error) void loadVoiceStatus();
+  }, 3e4);
   setInterval(() => updateExpiry(), 1e3);
 })();

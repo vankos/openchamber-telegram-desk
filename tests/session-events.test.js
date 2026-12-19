@@ -46,6 +46,7 @@ const makeHarness = async ({
   await store.load();
   store.setPrimaryChat(100);
   store.addPairedId(100);
+  store.setSelection({ sessionId: 'ses_1', title: 'Lead', projectId: null, projectName: null, directory: '/repo', chatId: 100 });
   const sent = [];
   const richSent = [];
   const edits = [];
@@ -284,58 +285,31 @@ test('a duplicate turn-finished event is not forwarded twice', async () => {
   assert.equal(h.sent.length, 1);
 });
 
-test('turn-finished notifies only watched sessions in active mode', async () => {
-  const h = await makeHarness();
-  const request = baseEvent('turn-finished');
-  request.content = { type: 'turn-finished', sessionTitle: 'Background', reply: 'done', replyTruncated: false };
-  await h.events.handle(request);
+test('only the selected session reaches Telegram', async () => {
+  const h = await makeHarness({ notifySetting: 'active' });
+  const other = baseEvent('turn-finished');
+  other.event.session.id = 'ses_2';
+  other.content = { type: 'turn-finished', sessionTitle: 'Background', reply: 'done', replyTruncated: false };
+  await h.events.handle(other);
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 0);
-  assert.equal(h.store.state.recentEvents.at(-1).delivery, 'suppressed');
+  assert.equal(h.store.state.recentEvents.at(-1).delivery, 'ignored');
 
-  const watched = baseEvent('turn-finished');
-  watched.event.session.id = 'ses_2';
-  watched.content = { type: 'turn-finished', sessionTitle: 'Watched', reply: 'done', replyTruncated: false };
-  h.store.watchSession('ses_2');
-  await h.events.handle(watched);
+  const selected = baseEvent('turn-finished');
+  selected.content = { type: 'turn-finished', sessionTitle: 'Selected', reply: 'done', replyTruncated: false };
+  await h.events.handle(selected);
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0].text, /Watched/);
+  assert.match(h.sent[0].text, /Selected/);
 });
 
-test('the bound lead delivers two quick turn-finished notices', async () => {
-  const h = await makeHarness({ notifySetting: 'all' });
-  h.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
-  h.store.touchSession('ses_lead', { title: 'Lead session', status: 'busy' });
-
-  const first = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
-  first.event.at = h.now() - 18_000;
-  first.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'first', replyTruncated: false };
-  await h.events.handle(first);
-  await settle();
-  await h.outbox.drain();
-  assert.equal(h.sent.length, 1);
-  assert.equal(h.store.state.recentEvents.find((entry) => entry.id === first.event.id).delivery, 'sent');
-
-  const second = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
-  second.event.at = h.now();
-  second.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'second', replyTruncated: false };
-  await h.events.handle(second);
-  await settle();
-  await h.outbox.drain();
-  assert.equal(h.sent.length, 2, 'the 20-second per-session cooldown must not suppress the lead');
-  assert.match(h.sent[0].text, /first/);
-  assert.match(h.sent[1].text, /second/);
-  assert.equal(h.store.state.recentEvents.find((entry) => entry.id === second.event.id).delivery, 'sent');
-});
-
-test('without a lead the per-session cooldown still suppresses a quick repeat', async () => {
+test('the selected session bypasses the per-session cooldown', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
   const first = baseEvent('turn-finished');
   first.event.at = h.now() - 18_000;
-  first.content = { type: 'turn-finished', sessionTitle: 'Background', reply: 'first', replyTruncated: false };
+  first.content = { type: 'turn-finished', sessionTitle: 'Selected', reply: 'first', replyTruncated: false };
   await h.events.handle(first);
   await settle();
   await h.outbox.drain();
@@ -343,19 +317,18 @@ test('without a lead the per-session cooldown still suppresses a quick repeat', 
 
   const second = baseEvent('turn-finished');
   second.event.at = h.now();
-  second.content = { type: 'turn-finished', sessionTitle: 'Background', reply: 'second', replyTruncated: false };
+  second.content = { type: 'turn-finished', sessionTitle: 'Selected', reply: 'second', replyTruncated: false };
   await h.events.handle(second);
   await settle();
   await h.outbox.drain();
-  assert.equal(h.sent.length, 1);
-  const recent = h.store.state.recentEvents.find((entry) => entry.id === second.event.id);
-  assert.equal(recent.delivery, 'suppressed');
-  assert.equal(recent.detail, 'per-session cooldown');
+  assert.equal(h.sent.length, 2, 'the 20-second cooldown must not suppress the selected session');
+  assert.match(h.sent[0].text, /first/);
+  assert.match(h.sent[1].text, /second/);
+  assert.equal(h.store.state.recentEvents.find((entry) => entry.id === second.event.id).delivery, 'sent');
 });
 
-test('the bound lead bypasses the global rate limit too', async () => {
+test('the selected session bypasses the global rate limit too', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
-  h.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
   h.store.state.recentEvents = Array.from({ length: 10 }, (_, index) => ({
     id: `evt_old_${index}`,
     type: 'turn-finished',
@@ -363,15 +336,30 @@ test('the bound lead bypasses the global rate limit too', async () => {
     at: h.now() - 1_000,
     delivery: 'sent',
   }));
-  const request = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
+  const request = baseEvent('turn-finished');
   request.event.at = h.now();
-  request.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'after the limit', replyTruncated: false };
+  request.content = { type: 'turn-finished', sessionTitle: 'Selected', reply: 'after the limit', replyTruncated: false };
   await h.events.handle(request);
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 1);
   assert.match(h.sent[0].text, /after the limit/);
 });
+
+test('without a selection every session event is ignored', async () => {
+  const h = await makeHarness({ notifySetting: 'all' });
+  h.store.clearSelection();
+  const request = baseEvent('turn-finished');
+  request.content = { type: 'turn-finished', sessionTitle: 'Nobody', reply: 'silent', replyTruncated: false };
+  await h.events.handle(request);
+  await settle();
+  await h.outbox.drain();
+  assert.equal(h.sent.length, 0);
+  const recent = h.store.state.recentEvents.find((entry) => entry.id === request.event.id);
+  assert.equal(recent.delivery, 'ignored');
+  assert.equal(recent.detail, 'no session selected');
+});
+
 
 test('turn-finished sends a rich message when Telegram supports it', async () => {
   const h = await makeHarness({ notifySetting: 'all', rich: true });
@@ -522,9 +510,9 @@ test('session-deleted drops the session and closes its cards without touching ro
 
   assert.equal(h.store.state.sessionRegistry.ses_1, undefined);
   assert.equal(h.store.isWatched('ses_1'), false);
-  assert.ok(h.store.state.sessionRegistry.ses_2);
+  assert.equal(h.store.state.sessionRegistry.ses_2, undefined);
   assert.equal(h.store.state.forms['ses_1:frm_1'].closed, true);
-  assert.equal(h.store.state.forms['ses_2:frm_2'].closed, false);
+  assert.equal(h.store.state.forms['ses_2:frm_2'], undefined);
   assert.equal(h.store.state.permissions.perm_1.closed, true);
   assert.equal(h.store.messageRoute(100, form.messageId).sessionId, 'ses_1');
   assert.equal(h.store.messageRoute(100, permissionEntry.messageId).sessionId, 'ses_1');
@@ -547,7 +535,7 @@ test('session-deleted drops the session and closes its cards without touching ro
 
   const counts = h.events.pendingCounts();
   assert.equal(counts.bySession.get('ses_1'), undefined);
-  assert.equal(counts.bySession.get('ses_2'), 1);
+  assert.equal(counts.bySession.get('ses_2'), undefined);
 });
 
 test('session-deleted for an unknown session is harmless', async () => {
@@ -575,9 +563,8 @@ test('pending counts group questions and permissions by session', async () => {
   assert.deepEqual([...onlyLead.bySession.keys()], ['ses_1']);
 });
 
-test('with a lead, events from every other session are ignored and create nothing', async () => {
+test('events from a non-selected session are ignored and create nothing', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
-  h.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
 
   const turn = baseEvent('turn-finished', { session: { id: 'ses_other', parentId: null } });
   turn.content = { type: 'turn-finished', sessionTitle: 'Other', reply: 'done', replyTruncated: false };
@@ -624,23 +611,20 @@ test('with a lead, events from every other session are ignored and create nothin
   assert.equal(h.store.state.outbox.length, 0);
   assert.equal(h.store.state.stats.ignored, 4);
   assert.equal(h.store.state.recentEvents.at(-1).delivery, 'ignored');
-  assert.match(h.store.state.recentEvents.at(-1).detail, /not the Telegram lead/);
+  assert.match(h.store.state.recentEvents.at(-1).detail, /not the selected session/);
 
-  const leadTurn = baseEvent('turn-finished', { session: { id: 'ses_lead', parentId: null } });
-  leadTurn.content = { type: 'turn-finished', sessionTitle: 'Lead session', reply: 'lead done', replyTruncated: false };
-  await h.events.handle(leadTurn);
+  const selectedTurn = baseEvent('turn-finished');
+  selectedTurn.content = { type: 'turn-finished', sessionTitle: 'Lead', reply: 'lead done', replyTruncated: false };
+  await h.events.handle(selectedTurn);
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0].text, /Lead session/);
-  assert.equal(h.store.state.sessionRegistry.ses_lead.status, 'idle');
-  assert.equal(h.store.state.stats.ignored, 4);
+  assert.match(h.sent[0].text, /Lead/);
+  assert.equal(h.store.state.sessionRegistry.ses_1.status, 'idle');
 });
 
-test('deleting a non-lead session cleans it up without touching the lead or sending', async () => {
+test('deleting a non-selected session cleans it up without changing the selection', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
-  h.store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
-  h.store.touchSession('ses_lead', { title: 'Lead session', status: 'idle' });
   h.store.touchSession('ses_2', { title: 'Other session', status: 'busy', directory: '/repo/other' });
   h.store.watchSession('ses_2');
   h.store.state.forms['ses_2:frm_2'] = {
@@ -666,7 +650,7 @@ test('deleting a non-lead session cleans it up without touching the lead or send
     at: 1,
   };
   h.store.addOutbox({ id: 'ob_2', chatId: 100, text: 'queued for the other session', sessionId: 'ses_2' });
-  h.store.setLastSessionList(100, ['ses_2', 'ses_lead']);
+  h.store.setLastSessionList(100, ['ses_2', 'ses_1']);
 
   const result = await h.events.handle(baseEvent('session-deleted', {
     session: { id: 'ses_2', parentId: null },
@@ -677,45 +661,18 @@ test('deleting a non-lead session cleans it up without touching the lead or send
   assert.equal(h.store.state.forms['ses_2:frm_2'].closed, true);
   assert.equal(h.store.state.permissions.perm_2.closed, true);
   assert.equal(h.store.state.outbox.filter((item) => item.sessionId === 'ses_2').length, 0);
-  assert.deepEqual(h.store.lastSessionList(100), [null, 'ses_lead']);
+  assert.deepEqual(h.store.lastSessionList(100), [null, 'ses_1']);
   assert.ok(h.edits.some((edit) => edit.messageId === 601 && /deleted in OpenChamber/.test(edit.text)));
   assert.ok(h.edits.some((edit) => edit.messageId === 602 && /deleted in OpenChamber/.test(edit.text)));
   assert.equal(h.store.state.stats.ignored, 1);
-  assert.deepEqual(h.store.leadSession(), {
-    sessionId: 'ses_lead',
-    title: 'Lead session',
-    setAt: h.store.state.leadSetAt,
-    paused: false,
-  });
-  assert.equal(h.sent.length, 0);
+  assert.equal(h.store.selection().sessionId, 'ses_1');
   await h.outbox.drain();
   assert.equal(h.sent.length, 0);
   assert.equal(h.store.state.outbox.length, 0);
 });
 
-test('a paused binding still cleans a deleted session without sending', async () => {
+test('deleting the selected session clears the selection and asks for another one', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
-  h.store.clearLeadSession({ paused: true });
-  h.store.touchSession('ses_gone', { title: 'Deleted session', status: 'busy', directory: '/repo/gone' });
-  h.store.watchSession('ses_gone');
-  h.store.addOutbox({ id: 'ob_gone', chatId: 100, text: 'queued for a deleted session', sessionId: 'ses_gone' });
-
-  const result = await h.events.handle(baseEvent('session-deleted', {
-    session: { id: 'ses_gone', parentId: null },
-  }));
-  assert.equal(result.ok, true);
-  assert.equal(h.store.state.sessionRegistry.ses_gone, undefined);
-  assert.equal(h.store.isWatched('ses_gone'), false);
-  assert.equal(h.store.state.outbox.filter((item) => item.sessionId === 'ses_gone').length, 0);
-  assert.equal(h.store.state.stats.ignored, 1);
-  assert.deepEqual(h.store.leadSession(), { sessionId: null, title: null, setAt: null, paused: true });
-  await h.outbox.drain();
-  assert.equal(h.sent.length, 0);
-});
-
-test('deleting the lead clears the binding, pauses delivery and asks for a new lead', async () => {
-  const h = await makeHarness({ notifySetting: 'all' });
-  h.store.setLeadSession({ sessionId: 'ses_1', title: 'Fix parser' });
   h.store.touchSession('ses_1', { title: 'Fix parser', status: 'busy' });
   h.store.watchSession('ses_1');
 
@@ -723,17 +680,16 @@ test('deleting the lead clears the binding, pauses delivery and asks for a new l
   assert.equal(result.ok, true);
   assert.equal(h.store.state.sessionRegistry.ses_1, undefined);
   assert.equal(h.store.isWatched('ses_1'), false);
-  assert.equal(h.store.state.leadSessionId, null);
-  assert.equal(h.store.state.leadPaused, true);
+  assert.equal(h.store.selection(), null);
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 1);
   assert.equal(h.sent[0].chatId, 100);
-  assert.match(h.sent[0].text, /Telegram lead removed/);
+  assert.match(h.sent[0].text, /Selected session removed/);
   assert.match(h.sent[0].text, /deleted in OpenChamber/);
-  assert.match(h.sent[0].text, /Choose a new lead/);
+  assert.match(h.sent[0].text, /\/menu/);
 
-  // While paused, even a normal session event is ignored instead of leaking.
+  // With no selection, other session events stay ignored instead of leaking.
   const other = baseEvent('turn-finished', { session: { id: 'ses_2', parentId: null } });
   other.content = { type: 'turn-finished', sessionTitle: 'Other', reply: 'done', replyTruncated: false };
   await h.events.handle(other);
@@ -741,33 +697,25 @@ test('deleting the lead clears the binding, pauses delivery and asks for a new l
   await h.outbox.drain();
   assert.equal(h.sent.length, 1);
   assert.equal(h.store.state.stats.ignored, 1);
-  assert.match(h.store.state.recentEvents.at(-1).detail, /paused/);
-  h.store.state.forms['ses_2:frm_keep'] = { sessionId: 'ses_2', closed: false, updatedAt: 1 };
-  assert.equal(h.events.pendingCounts('').questions, 0);
-  assert.equal(h.events.pendingCounts().questions, 1);
-
-  // Choosing a new lead lifts the pause.
-  h.store.setLeadSession({ sessionId: 'ses_2', title: 'Other' });
-  assert.equal(h.store.leadSession().paused, false);
+  assert.equal(h.store.state.recentEvents.at(-1).detail, 'no session selected');
 });
 
-test('archiving the lead clears the binding and pauses delivery', async () => {
+test('archiving the selected session clears the selection', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
-  h.store.setLeadSession({ sessionId: 'ses_1', title: 'Fix parser' });
   h.store.touchSession('ses_1', { title: 'Fix parser', status: 'busy' });
 
   const result = await h.events.handle(baseEvent('session-archived'));
   assert.equal(result.ok, true);
   assert.equal(h.store.state.sessionRegistry.ses_1, undefined);
-  assert.equal(h.store.state.leadSessionId, null);
-  assert.equal(h.store.state.leadPaused, true);
+  assert.equal(h.store.selection(), null);
   await settle();
   await h.outbox.drain();
   assert.equal(h.sent.length, 1);
-  assert.match(h.sent[0].text, /Telegram lead removed/);
+  assert.match(h.sent[0].text, /Selected session removed/);
   assert.match(h.sent[0].text, /archived in OpenChamber/);
-  assert.match(h.sent[0].text, /Choose a new lead/);
+  assert.match(h.sent[0].text, /\/menu/);
 });
+
 
 test('a lead reply with an embedded image sends a captioned photo and strips the markup', async () => {
   const h = await makeHarness({ notifySetting: 'all' });
@@ -779,7 +727,6 @@ test('a lead reply with an embedded image sends a captioned photo and strips the
   );
   await fs.writeFile(file, png);
   try {
-    h.store.setLeadSession({ sessionId: 'ses_1', title: 'Lead' });
     h.store.touchSession('ses_1', { title: 'Lead', status: 'busy' });
     const request = baseEvent('turn-finished');
     request.content = {
@@ -817,7 +764,6 @@ test('a lead reply with only an image sends no caption and no heading message', 
   );
   await fs.writeFile(file, png);
   try {
-    h.store.setLeadSession({ sessionId: 'ses_1', title: 'Lead' });
     h.store.touchSession('ses_1', { title: 'Lead', status: 'busy' });
     const request = baseEvent('turn-finished');
     request.content = {
@@ -851,7 +797,6 @@ test('a lead reply too long for a caption sends the photos first and the text af
   );
   await fs.writeFile(file, png);
   try {
-    h.store.setLeadSession({ sessionId: 'ses_1', title: 'Lead' });
     h.store.touchSession('ses_1', { title: 'Lead', status: 'busy' });
     const request = baseEvent('turn-finished');
     request.content = {
@@ -879,7 +824,6 @@ test('a missing embedded image stays as a text line and the turn still notifies'
   const h = await makeHarness({ notifySetting: 'all' });
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'opencode', 'lead-photo-missing-'));
   try {
-    h.store.setLeadSession({ sessionId: 'ses_1', title: 'Lead' });
     h.store.touchSession('ses_1', { title: 'Lead', status: 'busy' });
     const request = baseEvent('turn-finished');
     request.content = {

@@ -5,7 +5,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 
-const { discoverAppBases } = require('./cc');
+const { discoverAppBases } = require('./app-discovery');
 
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const MAX_DOCUMENT_BYTES = 20 * 1024 * 1024;
@@ -202,7 +202,7 @@ const createPhotoSender = ({
       );
     }
 
-    logger?.debug?.('Photo sent to the lead', { bytes: bytes.length, sessionId });
+    logger?.debug?.('Photo sent to the session', { bytes: bytes.length, sessionId });
     return { name, saved, text };
   };
 

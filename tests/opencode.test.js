@@ -21,6 +21,7 @@ test('normalizes OpenCode session records', () => {
     id: 'ses_1',
     title: 'Fix',
     parentId: null,
+    projectId: null,
     directory: '/repo',
     updatedAt: 20,
     archived: false,
@@ -65,6 +66,7 @@ test('findArchivedSession returns an archived record while listSessions hides it
     id: 'ses_archived',
     title: 'Gone',
     parentId: null,
+    projectId: null,
     directory: null,
     updatedAt: 40,
     archived: true,
@@ -138,4 +140,42 @@ test('fails explicitly when OpenCode refuses a read', async () => {
 test('an unavailable client throws OPENCODE_UNAVAILABLE', async () => {
   const client = createOpenCodeClient({ baseUrl: '', token: '' });
   await assert.rejects(() => client.listSessions(), (error) => error.code === 'OPENCODE_UNAVAILABLE');
+});
+
+test('lists registered projects from /api/project newest first', async () => {
+  const calls = [];
+  const client = createOpenCodeClient({
+    baseUrl: 'http://127.0.0.1:4096',
+    token: 'service-secret',
+    fetchImpl: async (url) => {
+      calls.push(url);
+      return json({ data: [
+        { id: 'prj_old', canonical: 'C:\\old', name: 'Old', time: { active: 10, updated: 10 } },
+        { id: 'prj_new', worktree: 'C:\\new', time: { active: 20, updated: 20 } },
+      ] });
+    },
+  });
+  const projects = await client.listProjects();
+  assert.deepEqual(projects.map((project) => project.id), ['prj_new', 'prj_old']);
+  assert.equal(projects[0].name, null);
+  assert.equal(projects[0].directory, 'C:\\new');
+  assert.match(calls[0], /\/api\/project$/);
+});
+
+test('normalizes a session location and project id from the OpenCode schema', () => {
+  assert.deepEqual(normalizeSession({
+    id: 'ses_loc',
+    title: 'Located',
+    projectID: 'prj_1',
+    location: { directory: '/repo/worktree', project: { id: 'prj_1', directory: '/repo' } },
+    time: { created: 5, updated: 9 },
+  }), {
+    id: 'ses_loc',
+    title: 'Located',
+    parentId: null,
+    projectId: 'prj_1',
+    directory: '/repo/worktree',
+    updatedAt: 9,
+    archived: false,
+  });
 });

@@ -2,7 +2,7 @@
 
 const { spawn } = require('node:child_process');
 
-const { discoverAppBases } = require('./cc');
+const { discoverAppBases } = require('./app-discovery');
 const { redactString, safeError } = require('./log');
 
 const PCM_FORMAT = 'audio/pcm;rate=16000;bits=16';

@@ -21,7 +21,7 @@ const TOKEN = '123456:ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghi';
 const SERVICE_TOKEN = 'service-token-for-reaction-tests';
 const CHAT = 100;
 const USER = 42;
-const LEAD = 'ses_lead';
+const SESSION = 'ses_target';
 
 const reaction = (emoji) => (emoji ? [{ type: 'emoji', emoji }] : []);
 
@@ -82,10 +82,6 @@ const makeHarness = async () => {
     async listActiveSessionIds() { return new Set(); },
     async messages() { return [{ type: 'user', text: 'Real user request' }]; },
   };
-  const cc = {
-    async workers() { return { workers: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } }; },
-    async crewTasks() { return { tasks: [], summary: { workers: 0, idle: 0, busy: 0, paused: 0 } }; },
-  };
   const service = createDeskService({
     env: {
       OPENCHAMBER_SERVICE_PORT: '0',
@@ -98,11 +94,10 @@ const makeHarness = async () => {
     hostOverride: host,
     opencodeOverride: opencode,
     telegramOverride: telegram,
-    ccOverride: cc,
   });
   await service.start();
   await service.refreshSettings({ force: true });
-  service.store.setLeadSession({ sessionId: LEAD, title: 'Lead' });
+  service.store.setSelection({ sessionId: SESSION, title: 'Selected', projectId: null, projectName: null, directory: '/repo', chatId: CHAT });
   return {
     service, dir, sent, edits, hostCalls,
     async close() {
@@ -115,7 +110,7 @@ const makeHarness = async () => {
 const seedPermission = (h, requestId = 'perm_1', messageId = 10, extra = {}) => {
   h.service.store.state.permissions[requestId] = {
     ref: `ref_${requestId}`,
-    sessionId: LEAD,
+    sessionId: SESSION,
     requestId,
     action: 'bash',
     chatId: CHAT,
@@ -141,10 +136,10 @@ const seedForm = (h, {
   extra = {},
 } = {}) => {
   const form = {
-    sessionId: LEAD,
+    sessionId: SESSION,
     formId,
     title,
-    sessionTitle: 'Lead',
+    sessionTitle: 'SESSION',
     chatId: CHAT,
     messageId,
     fields: [field],
@@ -185,7 +180,7 @@ test('emoji and label decisions are exact and normalised', () => {
 
 test('a boolean choice can be applied like its Yes/No buttons', () => {
   const form = createFormState(
-    { sessionId: LEAD, sessionTitle: 'Lead', chatId: CHAT },
+    { sessionId: SESSION, sessionTitle: 'SESSION', chatId: CHAT },
     { id: 'frm_bool', title: 'Ship?', fields: [{ key: 'ok', type: 'boolean', title: 'Ship?', required: true }] },
   );
   assert.equal(reactionChoice(form).yes.value, 'true');
@@ -201,7 +196,7 @@ test('a 👍 allows a permission and a 👎 denies another', async () => {
     const allow = seedPermission(h, 'perm_allow', 10);
     await h.service.processUpdate(reactionUpdate());
     assert.deepEqual(h.hostCalls.find((call) => call[0] === 'answerPermission'), [
-      'answerPermission', LEAD, 'perm_allow', { decision: 'allow' },
+      'answerPermission', SESSION, 'perm_allow', { decision: 'allow' },
     ]);
     assert.equal(allow.closed, true);
     assert.match(h.edits.at(-1)?.text ?? '', /Allowed once/);
@@ -215,7 +210,7 @@ test('a 👍 allows a permission and a 👎 denies another', async () => {
       },
     }));
     assert.deepEqual(h.hostCalls.filter((call) => call[0] === 'answerPermission').at(-1), [
-      'answerPermission', LEAD, 'perm_deny', { decision: 'deny' },
+      'answerPermission', SESSION, 'perm_deny', { decision: 'deny' },
     ]);
     assert.equal(deny.closed, true);
   } finally {
@@ -231,10 +226,10 @@ test('a 👍 answers a question with exactly two yes/no options and edits its ca
       message_reaction: { ...reactionUpdate().message_reaction, message_id: 20 },
     }));
     const answer = h.hostCalls.find((call) => call[0] === 'answerForm');
-    assert.deepEqual(answer.slice(0, 4), ['answerForm', LEAD, 'frm_1', { ok: 'yes' }]);
+    assert.deepEqual(answer.slice(0, 4), ['answerForm', SESSION, 'frm_1', { ok: 'yes' }]);
     assert.equal(form.closed, true);
     assert.match(h.edits.at(-1)?.text ?? '', /Answer sent to OpenChamber/);
-    assert.equal(h.sent.length, 0, 'an answered card does not also go to the lead');
+    assert.equal(h.sent.length, 0, 'an answered card does not also go to the SESSION');
   } finally {
     await h.close();
   }
@@ -251,14 +246,14 @@ test('a boolean form answers from a reaction too', async () => {
     await h.service.processUpdate(reactionUpdate({
       message_reaction: { ...reactionUpdate().message_reaction, message_id: 21, new_reaction: reaction('❌') },
     }));
-    assert.deepEqual(h.hostCalls.find((call) => call[0] === 'answerForm').slice(0, 4), ['answerForm', LEAD, 'frm_bool', { ok: false }]);
+    assert.deepEqual(h.hostCalls.find((call) => call[0] === 'answerForm').slice(0, 4), ['answerForm', SESSION, 'frm_bool', { ok: false }]);
     assert.equal(form.closed, true);
   } finally {
     await h.close();
   }
 });
 
-test('an ambiguous question is forwarded to the lead, not answered', async () => {
+test('an ambiguous question is forwarded to the SESSION, not answered', async () => {
   const h = await makeHarness();
   try {
     seedForm(h, {
@@ -277,14 +272,14 @@ test('an ambiguous question is forwarded to the lead, not answered', async () =>
     }));
     assert.equal(h.hostCalls.some((call) => call[0] === 'answerForm'), false);
     const send = h.hostCalls.find((call) => call[0] === 'send');
-    assert.equal(send[1], LEAD);
+    assert.equal(send[1], SESSION);
     assert.match(send[2], /^Пользователь отреагировал 👍 на вопрос «Pick a branch»\.$/);
   } finally {
     await h.close();
   }
 });
 
-test('a closed form, unknown emoji, menu and plain message are forwarded to the lead', async () => {
+test('a closed form, unknown emoji, menu and plain message are forwarded to the SESSION', async () => {
   const h = await makeHarness();
   try {
     seedForm(h, { formId: 'frm_closed', messageId: 23, extra: { closed: true, title: 'Already closed' } });
@@ -306,7 +301,7 @@ test('a closed form, unknown emoji, menu and plain message are forwarded to the 
     }));
     assert.match(h.hostCalls.filter((call) => call[0] === 'send').at(-1)[2], /отреагировал 🔥 на меню «queue»/);
 
-    h.service.store.recordMessage(CHAT, 25, { sessionId: LEAD, sessionTitle: 'Release session', kind: 'event' });
+    h.service.store.recordMessage(CHAT, 25, { sessionId: SESSION, sessionTitle: 'Release session', kind: 'event' });
     await h.service.processUpdate(reactionUpdate({
       message_reaction: {
         ...reactionUpdate().message_reaction,
@@ -374,7 +369,9 @@ test('reactions from another chat, a bot or a non-allowed user are ignored', asy
     assert.equal(h.sent.length, 0);
     assert.equal(h.service.store.state.reactions && Object.keys(h.service.store.state.reactions).length, 0);
 
-    // Primary chat changed: an otherwise allowed user in another chat is ignored.
+    // No selection: an otherwise allowed user in the primary chat is ignored
+    // while the active chat is different.
+    h.service.store.clearSelection();
     h.service.store.setPrimaryChat(200);
     await h.service.processUpdate({ update_id: 3, message_reaction: { ...base, message_id: 40 } });
     assert.equal(h.hostCalls.length, 0);

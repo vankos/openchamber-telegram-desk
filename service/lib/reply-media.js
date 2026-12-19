@@ -22,9 +22,9 @@ const realOrResolve = (value) => {
 };
 
 /**
- * The folders a lead reply may point a photo at. Proof screenshots live under
+ * The folders a session reply may point a photo at. Proof screenshots live under
  * the OS temp opencode folder; project screenshots under Documents/Projects;
- * a lead may also embed a file from the session's own working directory. The
+ * a session may also embed a file from its own working directory. The
  * reply can never reach an arbitrary path (no scanning, no home directory).
  */
 const allowedImageRoots = ({ sessionDirectory = null } = {}) => {
@@ -39,26 +39,6 @@ const allowedImageRoots = ({ sessionDirectory = null } = {}) => {
     if (path.dirname(resolved) !== resolved) roots.push(resolved);
   }
   return [...new Set(roots.map(realOrResolve))];
-};
-
-/**
- * The lead's media endpoint is wider than a reply embed: mockup captures often
- * land in the raw temp folder or anywhere under Documents, not only Projects.
- * A filesystem root is never added. Paths are resolved first, so a junction
- * root and its target compare as the same folder.
- */
-const allowedMediaRoots = ({ sessionDirectory = null, tempDir = os.tmpdir(), homeDir = os.homedir() } = {}) => {
-  const roots = [
-    path.join(tempDir, 'opencode'),
-    tempDir,
-    path.join(homeDir, 'Documents'),
-  ];
-  if (typeof sessionDirectory === 'string' && sessionDirectory.trim() && path.isAbsolute(sessionDirectory)) {
-    roots.push(sessionDirectory);
-  }
-  return [...new Set(roots
-    .map(realOrResolve)
-    .filter((root) => path.dirname(root) !== root))];
 };
 
 const isInside = (file, root) => {
@@ -155,7 +135,7 @@ const tidy = (text) => String(text ?? '')
   .trim();
 
 /**
- * Pull explicit image embeds out of a lead's final reply. Only markdown images
+ * Pull explicit image embeds out of a final reply. Only markdown images
  * and <img src> are considered; nothing on disk is scanned. Valid embeds become
  * Telegram photo inputs and are removed from the text. An embed that cannot be
  * sent stays as one short "image not sent" line with the alt text or filename,
@@ -209,7 +189,6 @@ const extractReplyMedia = (reply, { roots = allowedImageRoots() } = {}) => {
 module.exports = {
   extractReplyMedia,
   allowedImageRoots,
-  allowedMediaRoots,
   MAX_IMAGE_BYTES,
   CAPTION_LIMIT,
   MAX_URL_CHARS,

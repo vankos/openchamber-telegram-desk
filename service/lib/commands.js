@@ -7,8 +7,6 @@ const {
 } = require('./allowlist');
 const {
   formatStatus,
-  formatSessions,
-  formatDigest,
   formatHelp,
   formatStartHelp,
   formatPaired,
@@ -16,15 +14,13 @@ const {
   formatPairInvalid,
   formatSendSuccess,
   formatNewSession,
-  formatLeadNewBlocked,
-  formatLeadPaused,
   formatNoTarget,
   formatRemovedCommand,
-  formatVoiceNoLead,
+  formatVoiceNoSelection,
   formatVoiceEmpty,
   formatVoiceUnavailable,
   formatVoiceSent,
-  formatPhotoNoLead,
+  formatPhotoNoSelection,
   formatPhotoError,
   formatPhotoSent,
   formatInvalidCommand,
@@ -34,21 +30,6 @@ const {
 const { normalizePairCode } = require('./ids');
 const { safeError } = require('./log');
 const { voiceFailureCause } = require('./voice');
-
-const mapLimit = async (items, limit, fn) => {
-  const results = new Array(items.length);
-  let cursor = 0;
-  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
-    for (;;) {
-      const index = cursor;
-      cursor += 1;
-      if (index >= items.length) return;
-      results[index] = await fn(items[index], index);
-    }
-  });
-  await Promise.all(workers);
-  return results;
-};
 
 const parseCommand = (text) => {
   const value = String(text ?? '').trim();
@@ -91,13 +72,12 @@ const startErrorMessage = (error) => START_ERRORS[error?.code]
 const createCommands = ({
   store,
   host,
-  opencode,
+  workspace,
   sessionEvents,
   answerEngine,
   menu = null,
   transcribeVoice = null,
   sendPhotos = null,
-  cc = null,
   logger,
   getSettings = () => ({}),
   clock = Date.now,
@@ -129,132 +109,52 @@ const createCommands = ({
 
   const isAllowed = ({ userId, chatId }) => isIdAllowed(currentAllowlist().effective, { userId, chatId });
 
-  const mergeSessions = async () => {
-    const map = new Map();
-    if (opencode?.available) {
-      try {
-        for (const session of await opencode.listSessions()) map.set(session.id, session);
-      } catch (error) {
-        logger?.debug('Could not list OpenCode sessions', { code: error?.code, status: error?.status });
-      }
-    }
-    for (const session of Object.values(store.state.sessionRegistry)) {
-      if (!session?.sessionId || map.has(session.sessionId)) continue;
-      map.set(session.sessionId, {
-        id: session.sessionId,
-        title: session.title ?? null,
-        parentId: session.parentId ?? null,
-        directory: session.directory ?? null,
-        updatedAt: session.updatedAt ?? 0,
-      });
-    }
-    return [...map.values()];
-  };
+  const selection = () => store.selection();
 
-  const listSessions = async ({ includeSubagents = false, withStatus = true, limit = 20 } = {}) => {
-    const all = await mergeSessions();
-    const filtered = all
-      .filter((session) => includeSubagents || session.parentId == null)
-      .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0))
-      .slice(0, limit);
-    if (!withStatus) return filtered;
-
-    const pending = sessionEvents.pendingCounts();
-    let active = null;
-    if (opencode?.available && typeof opencode.listActiveSessionIds === 'function') {
-      try {
-        active = await opencode.listActiveSessionIds();
-      } catch {
-        active = null;
-      }
-    }
-    const needHostStatus = active === null && host?.available;
-    const statuses = await mapLimit(filtered, 5, async (session, index) => {
-      if ((pending.bySession.get(session.id) ?? 0) > 0) return 'waiting';
-      const registry = store.state.sessionRegistry[session.id];
-      if (registry?.status === 'failed') return 'failed';
-      if (active?.has(session.id)) return 'busy';
-      if (needHostStatus && index < 8) {
-        try {
-          const result = await host.sessions.status(session.id);
-          if (result?.status === 'waiting' || result?.status === 'busy' || result?.status === 'idle') return result.status;
-        } catch {
-          // fall back to the registry
-        }
-      }
-      return registry?.status ?? 'idle';
-    });
-    return filtered.map((session, index) => ({
-      ...session,
-      status: statuses[index],
-      pendingCount: pending.bySession.get(session.id) ?? 0,
-    }));
-  };
-
-  const leadSession = () => store.leadSession();
-
-  const leadEntry = async (knownSessions = null) => {
-    const lead = leadSession();
-    if (!lead.sessionId) return null;
-    const sessions = knownSessions ?? await listSessions({ withStatus: true, limit: 100 });
-    const found = sessions.find((session) => session.id === lead.sessionId);
-    if (found) return found;
-    const registry = store.state.sessionRegistry[lead.sessionId] ?? {};
-    const pending = sessionEvents.pendingCounts(lead.sessionId).bySession.get(lead.sessionId) ?? 0;
+  const selectionEntry = async () => {
+    const current = selection();
+    if (!current?.sessionId) return null;
+    const session = await workspace.sessionById(current.sessionId);
+    if (session) return session;
     return {
-      id: lead.sessionId,
-      title: lead.title ?? registry.title ?? lead.sessionId,
-      parentId: registry.parentId ?? null,
-      directory: registry.directory ?? null,
-      updatedAt: registry.updatedAt ?? 0,
-      status: pending > 0 ? 'waiting' : (registry.status ?? 'idle'),
-      pendingCount: pending,
+      id: current.sessionId,
+      title: current.title,
+      parentId: null,
+      projectId: current.projectId,
+      directory: current.directory,
+      updatedAt: 0,
+      status: 'unknown',
+      pendingCount: 0,
     };
   };
 
-  // Crew is optional: without it the work view still shows OpenChamber sessions.
-  // `/workers` carries each worker's active task and last report; `/crew/tasks`
-  // adds the titles of queued tasks. A failing tasks call keeps the workers.
-  const crewSnapshot = async () => {
-    if (!cc || typeof cc.workers !== 'function') return null;
-    let data;
-    try {
-      data = await cc.workers();
-    } catch (error) {
-      logger?.debug('Could not read Crew workers', { code: error?.code, status: error?.status });
-      return null;
+  const selectionProject = async () => {
+    const current = selection();
+    if (!current) return null;
+    if (current.directory || current.projectId) {
+      return {
+        id: current.projectId,
+        name: current.projectName || workspace.directoryName(current.directory),
+        directory: current.directory,
+        synthetic: !current.projectId,
+      };
     }
-    const workers = Array.isArray(data?.workers) ? data.workers : [];
-    let tasks = [];
-    if (typeof cc.crewTasks === 'function') {
-      try {
-        const result = await cc.crewTasks({ status: 'running,queued', limit: 100 });
-        tasks = Array.isArray(result?.tasks) ? result.tasks : [];
-      } catch (error) {
-        logger?.debug('Could not read Crew tasks', { code: error?.code, status: error?.status });
-      }
-    }
-    return { workers, tasks, summary: data?.summary ?? null };
+    return workspace.projectForSession(current.sessionId);
   };
 
-  const workRank = { waiting: 0, busy: 1 };
-  const isWorkSession = (session) => session?.status === 'busy' || session?.status === 'waiting';
-  const sortWorkSessions = (a, b) => (workRank[a.status] ?? 9) - (workRank[b.status] ?? 9)
-    || (b.updatedAt ?? 0) - (a.updatedAt ?? 0);
-  const otherWorkSessions = ({ lead, sessions }) => (sessions ?? [])
-    .filter((session) => isWorkSession(session) && session.id !== lead?.id)
-    .sort(sortWorkSessions);
-
-  const workSnapshot = async () => {
-    const [sessions, crew] = await Promise.all([
-      listSessions({ withStatus: true, limit: 100 }),
-      crewSnapshot(),
-    ]);
-    return {
-      lead: await leadEntry(sessions),
-      sessions,
-      crew,
-    };
+  const projectForNewSession = async () => {
+    const project = await selectionProject();
+    if (project?.directory) return project;
+    const last = store.lastProject();
+    if (last?.directory) {
+      return {
+        id: last.id,
+        name: last.name || workspace.directoryName(last.directory),
+        directory: last.directory,
+        synthetic: !last.id,
+      };
+    }
+    return null;
   };
 
   const reply = (formatted) => ({ text: formatted.text, plain: formatted.plain });
@@ -268,15 +168,6 @@ const createCommands = ({
   const sendToSession = async (session, text) => {
     await deliver(session.id, text);
     return reply(formatSendSuccess(session.title ?? session.id));
-  };
-
-  const sendWithLead = async (lead, text) => {
-    try {
-      return await sendToSession({ id: lead.sessionId, title: lead.title }, text);
-    } catch (error) {
-      logger?.warn('sessions.send failed', { code: error?.code, status: error?.status });
-      return reply(formatError(safeError(error).message ?? 'Could not send to OpenChamber.'));
-    }
   };
 
   const handlePairing = ({ chatId, userId, isPrivate, code, botUsername }) => {
@@ -296,41 +187,6 @@ const createCommands = ({
   const handleReply = async ({ chatId, userId, replyToMessageId, text, replyQuote = null }) => {
     const route = store.messageRoute(chatId, replyToMessageId);
     if (!route) return reply(formatNoTarget());
-    const lead = leadSession();
-    if (lead.sessionId) {
-      if (route.formKey) {
-        const form = store.state.forms[route.formKey];
-        if (!form || form.sessionId !== lead.sessionId) {
-          if (form && !form.closed) {
-            await sessionEvents.closeForm(form, 'This question belongs to a session that is not the Telegram lead.');
-          }
-          return reply(formatError('That question belongs to a session that is not the Telegram lead. Send the text to the lead instead.'));
-        }
-        if (!form.closed) {
-          const outcome = await answerEngine.answerWithText(form, text);
-          if (outcome.ok) {
-            return reply({
-              text: outcome.updated
-                ? '✅ Saved. Finish the remaining fields or press Submit.'
-                : '✅ Answer sent to OpenChamber.',
-              plain: outcome.updated
-                ? 'Saved. Finish the remaining fields or press Submit.'
-                : 'Answer sent to OpenChamber.',
-            });
-          }
-          return reply(formatError(outcome.error));
-        }
-      }
-      try {
-        return await sendToSession(
-          { id: lead.sessionId, title: lead.title },
-          withReplyContext(text, replyQuote),
-        );
-      } catch (error) {
-        logger?.warn('Could not send a reply to the lead', { code: error?.code, status: error?.status });
-        return reply(formatError(safeError(error).message ?? 'Could not reach OpenChamber.'));
-      }
-    }
     if (route.formKey) {
       const form = store.state.forms[route.formKey];
       if (form && !form.closed) {
@@ -361,8 +217,8 @@ const createCommands = ({
   const handleVoice = async ({ chatId, userId, voice }) => {
     if (!isAllowed({ userId, chatId })) return null;
     if (!withinChatRate(chatId)) return null;
-    const lead = leadSession();
-    if (!lead.sessionId) return reply(formatVoiceNoLead());
+    const current = selection();
+    if (!current?.sessionId) return reply(formatVoiceNoSelection());
     if (typeof transcribeVoice !== 'function') {
       return reply(formatVoiceUnavailable('Voice notes are not configured in this Telegram Desk build.'));
     }
@@ -378,25 +234,25 @@ const createCommands = ({
     }
     if (!transcript) return reply(formatVoiceEmpty());
     try {
-      await deliver(lead.sessionId, transcript, 'Closed because a voice note arrived from Telegram.');
+      await deliver(current.sessionId, transcript, 'Closed because a voice note arrived from Telegram.');
     } catch (error) {
       logger?.warn('sessions.send failed for a voice note', { code: error?.code, status: error?.status });
       return reply(formatError(safeError(error).message ?? 'Could not send to OpenChamber.'));
     }
-    return reply(formatVoiceSent({ title: lead.title, text: transcript }));
+    return reply(formatVoiceSent({ title: current.title, text: transcript }));
   };
 
   const handlePhoto = async ({ chatId, userId, media, caption = '', album = false }) => {
     if (!isAllowed({ userId, chatId })) return null;
     if (!withinChatRate(chatId)) return null;
-    const lead = leadSession();
-    if (!lead.sessionId) return reply(formatPhotoNoLead());
+    const current = selection();
+    if (!current?.sessionId) return reply(formatPhotoNoSelection());
     if (typeof sendPhotos !== 'function') {
       return reply(formatPhotoError('Photo delivery is not configured in this Telegram Desk build.'));
     }
     try {
       await sendPhotos({
-        sessionId: lead.sessionId,
+        sessionId: current.sessionId,
         media,
         caption: String(caption ?? '').trim(),
         album: album === true,
@@ -406,60 +262,106 @@ const createCommands = ({
       return reply(formatPhotoError(error?.message || 'Could not attach the image.'));
     }
     return reply(formatPhotoSent({
-      title: lead.title,
+      title: current.title,
       album: album === true,
       document: media?.kind === 'document',
     }));
   };
 
-  const handleCommand = async ({ chatId, userId, command, args, rest, messageId }) => {
-    const lead = leadSession();
-    if (lead.paused && ['/status', '/sessions', '/new', '/digest'].includes(command)) {
-      return reply(formatLeadPaused());
+  const openMenu = async ({ chatId, screen }) => {
+    if (!menu || typeof menu.open !== 'function') {
+      return reply(formatError('The Telegram menu is not available in this build.'));
     }
+    const opened = await menu.open({ chatId, screen });
+    if (!opened.ok) return reply(formatError(opened.error ?? 'Could not open the menu.'));
+    return { quiet: true };
+  };
+
+  const handleCommand = async ({ chatId, userId, command, args, rest }) => {
     switch (command) {
       case '/help':
         return reply(formatHelp());
-      case '/status': {
-        const snapshot = await workSnapshot();
-        const notices = typeof store.crewNoticesStatus === 'function' ? store.crewNoticesStatus() : null;
-        const noticeHint = notices
-          ? `Crew task wakes: ${notices.enabled ? 'on — the Telegram lead is prompted' : 'off'} · toggle in the Telegram Desk panel.`
-          : null;
-        return reply(formatStatus({ ...snapshot, now: clock(), noticeHint }));
+      case '/menu':
+      case '/projects': {
+        return openMenu({ chatId, screen: { name: 'projects', page: 0 } });
       }
       case '/sessions': {
-        const snapshot = await workSnapshot();
-        const listed = [snapshot.lead, ...otherWorkSessions(snapshot)].filter(Boolean);
-        store.setLastSessionList(chatId, listed.map((session) => session.id));
-        return reply(formatSessions({ ...snapshot, now: clock() }));
+        const current = selection();
+        let screen = { name: 'projects', page: 0 };
+        if (current?.sessionId) {
+          const project = await selectionProject();
+          if (project?.id) screen = { name: 'project', projectId: project.id, sessionPage: 0 };
+        }
+        return openMenu({ chatId, screen });
+      }
+      case '/status': {
+        const current = selection();
+        if (!current?.sessionId) {
+          return reply(formatStatus({ selection: null }));
+        }
+        const [session, project] = await Promise.all([selectionEntry(), selectionProject()]);
+        const sessions = project
+          ? await workspace.listSessions({ project, limit: 100, withStatus: true })
+          : [session];
+        const pending = sessionEvents.pendingCounts(current.sessionId);
+        const withPending = session
+          ? { ...session, pendingCount: pending.questions + pending.permissions }
+          : session;
+        return reply(formatStatus({
+          selection: current,
+          project,
+          session: withPending,
+          sessions,
+          now: clock(),
+        }));
       }
       case '/new': {
-        if (lead.sessionId) {
-          return reply(formatLeadNewBlocked({ title: lead.title, sessionId: lead.sessionId }));
-        }
         const task = String(rest ?? '').trim();
         if (!task) return reply(formatError('Usage: /new <task>'));
         if (typeof host?.sessions?.start !== 'function') {
           return reply(formatError('This OpenChamber version cannot start sessions. Update OpenChamber to 2.8 or newer.'));
         }
+        const project = await projectForNewSession();
+        if (!project?.directory) {
+          return reply(formatError('Choose a project with /menu first, then try /new again.'));
+        }
         try {
-          // A service gets no context directory from the host, so use the project of
-          // the most recently updated top-level session.
-          const recent = await listSessions({ withStatus: false, limit: 1 });
-          const directory = recent[0]?.directory;
-          if (!directory) {
-            return reply(formatError('No project is known yet. Open a project or a session in OpenChamber first.'));
-          }
-          const started = await host.sessions.start({ prompt: task, directory });
+          const projectId = typeof project.id === 'string' && !project.id.startsWith('dir:') ? project.id : null;
+          const started = await host.sessions.start({
+            prompt: task,
+            ...(projectId ? { projectId } : {}),
+            directory: project.directory,
+            title: clip(task.replace(/\s+/g, ' ').trim(), 80),
+          });
           const sessionId = typeof started?.sessionId === 'string' ? started.sessionId : '';
           if (!sessionId) return reply(formatError('OpenChamber did not return the new session.'));
-          store.touchSession(sessionId, { status: 'busy', directory: started.directory ?? directory });
+          const title = clip(task.replace(/\s+/g, ' ').trim(), 80);
+          store.touchSession(sessionId, {
+            title,
+            projectId: projectId ?? project.id ?? null,
+            status: 'busy',
+            directory: started.directory ?? project.directory,
+          });
           store.watchSession(sessionId);
-          return {
-            ...reply(formatNewSession({ sessionId, directory: started.directory ?? directory })),
+          store.setSelection({
             sessionId,
-            sessionTitle: store.state.sessionRegistry[sessionId]?.title ?? null,
+            title,
+            projectId: projectId ?? project.id ?? null,
+            projectName: project.name ?? null,
+            directory: started.directory ?? project.directory,
+            chatId,
+          });
+          if (sessionEvents && typeof sessionEvents.enforceSelection === 'function') {
+            await sessionEvents.enforceSelection({ closeCards: true });
+          }
+          return {
+            ...reply(formatNewSession({
+              sessionId,
+              directory: started.directory ?? project.directory,
+              projectName: project.name ?? null,
+            })),
+            sessionId,
+            sessionTitle: title,
           };
         } catch (error) {
           logger?.warn('sessions.start failed', { code: error?.code, status: error?.status });
@@ -469,36 +371,6 @@ const createCommands = ({
       case '/send':
       case '/stop':
         return reply(formatRemovedCommand(command));
-      case '/cc':
-      case '/questions': {
-        if (!menu || typeof menu.open !== 'function') {
-          return reply(formatError('The Chamber Control menu is not available. Install and enable Chamber Control in OpenChamber.'));
-        }
-        const opened = await menu.open({
-          chatId,
-          screen: command === '/questions' ? { name: 'questions' } : { name: 'main' },
-        });
-        if (!opened.ok) return reply(formatError(opened.error ?? 'Could not open the Chamber Control menu.'));
-        return { quiet: true };
-      }
-      case '/digest': {
-        const sessions = lead.sessionId
-          ? [await leadEntry()].filter(Boolean)
-          : await listSessions({ withStatus: true, limit: 25 });
-        const pending = sessionEvents.pendingCounts(lead.sessionId ?? null);
-        const recentEvents = lead.sessionId
-          ? store.state.recentEvents.filter((event) => event.sessionId === lead.sessionId)
-          : store.state.recentEvents;
-        const since = store.lastDigest(chatId);
-        store.setLastDigest(chatId, clock());
-        return reply(formatDigest({
-          sessions,
-          pending,
-          recentEvents,
-          since,
-          now: clock(),
-        }));
-      }
       case '/unpair': {
         const before = currentAllowlist().effective;
         store.removePairedId(chatId);
@@ -551,19 +423,25 @@ const createCommands = ({
     if (replyToMessageId) {
       return handleReply({ chatId, userId, replyToMessageId, text, replyQuote });
     }
-    // Plain text is a message to the bound lead: the user already chose the one
-    // session that speaks for the whole workspace. Without a lead there is no
-    // route, so the old hint stays.
-    const lead = leadSession();
-    if (lead.sessionId) {
+    const current = selection();
+    if (current?.sessionId) {
       const body = String(text ?? '').trim();
-      if (body) return sendWithLead(lead, body);
+      if (body) {
+        try {
+          return await sendToSession({ id: current.sessionId, title: current.title }, body);
+        } catch (error) {
+          logger?.warn('Could not send a plain message', { code: error?.code, status: error?.status });
+          return reply(formatError(safeError(error).message ?? 'Could not reach OpenChamber.'));
+        }
+      }
     }
     return {
       ...reply(formatNoTarget()),
       quiet: false,
     };
   };
+
+  const listSessions = (options = {}) => workspace.listSessions(options);
 
   return {
     handleMessage,
@@ -580,5 +458,6 @@ const createCommands = ({
 module.exports = {
   createCommands,
   parseCommand,
-  mapLimit,
+  formatReplyContext,
+  withReplyContext,
 };

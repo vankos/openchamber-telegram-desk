@@ -8,21 +8,16 @@ const { Store } = require('./lib/store');
 const { createLogger, safeError, silentLogger } = require('./lib/log');
 const { createHostClient } = require('./lib/host');
 const { createOpenCodeClient } = require('./lib/opencode');
-const { createChamberControlClient } = require('./lib/cc');
-const { createChamberMenu } = require('./lib/menu');
+const { createSessionMenu } = require('./lib/menu');
+const { createWorkspace } = require('./lib/workspace');
+const { discoverAppBases } = require('./lib/app-discovery');
 const { createTelegramClient, DEFAULT_ALLOWED_UPDATES } = require('./lib/telegram');
 const { createOpenUiOutbound } = require('./lib/openui-outbound');
 const { createOpenUiTelegram } = require('./lib/openui-telegram');
 const { createVoiceTranscriber, normalizeSidecarUrl } = require('./lib/voice');
-const { createCrewNotices } = require('./lib/crew-notices');
 const { createPhotoSender } = require('./lib/photos');
-const { createMediaSender, MediaError } = require('./lib/media-out');
-const { createMediaAuth } = require('./lib/media-auth');
-const { createTypedNotifier, TypedNotifyError } = require('./lib/typed-notify');
-const { allowedMediaRoots } = require('./lib/reply-media');
 const { createOutbox } = require('./lib/outbox');
 const { createSessionEvents, validateSessionEvent } = require('./lib/session-events');
-const { probeLeadPresence } = require('./lib/lead-validation');
 const { createAnswerEngine } = require('./lib/answers');
 const { createCommands } = require('./lib/commands');
 const { createReactionHandler } = require('./lib/reactions');
@@ -86,13 +81,10 @@ const createDeskService = ({
   hostOverride = null,
   opencodeOverride = null,
   telegramOverride = null,
-  ccOverride = null,
   menuOverride = null,
+  workspaceOverride = null,
   voiceOverride = null,
   photoOverride = null,
-  mediaOverride = null,
-  mediaBeforeSend = null,
-  crewNoticesOverride = null,
 } = {}) => {
   const log = logger ?? silentLogger;
   const insecure = env.TELEGRAM_DESK_ALLOW_INSECURE === '1';
@@ -102,7 +94,6 @@ const createDeskService = ({
   }
 
   const store = new Store({ dir: dataDir, clock, logger: log });
-  const mediaAuth = createMediaAuth({ dataDir, logger: log });
   const host = hostOverride ?? createHostClient({
     callbackUrl: env.OPENCHAMBER_HOST_CALLBACK_URL,
     token: serviceToken,
@@ -125,12 +116,6 @@ const createDeskService = ({
     cacheDir: path.join(dataDir, 'openui-cache'),
   });
   const telegram = createOpenUiTelegram({ telegram: rawTelegram, outbound: openui, logger: log });
-  const cc = ccOverride ?? createChamberControlClient({
-    env,
-    fetchImpl,
-    logger: log,
-    clock,
-  });
   const voice = voiceOverride ?? createVoiceTranscriber({
     telegram,
     env,
@@ -148,15 +133,7 @@ const createDeskService = ({
     logger: log,
     clock,
   });
-  const media = mediaOverride ?? createMediaSender({
-    telegram,
-    store,
-    logger: log,
-    clock,
-    beforeSend: mediaBeforeSend,
-  });
-  const typedNotify = createTypedNotifier({ media, store, logger: log, clock });
-  const appUrl = cc.appBases?.[0]
+  const appUrl = discoverAppBases({ env })[0]
     ?? (env.TELEGRAM_DESK_APP_URL || env.OPENCHAMBER_APP_URL || null);
 
   let settings = normalizeSettings({});
@@ -170,7 +147,6 @@ const createDeskService = ({
   let lastPollAt = 0;
   let lastError = null;
   let lastTestAt = 0;
-  let mediaTokenWarning = false;
   let startedAt = clock();
   let stopping = false;
   let server = null;
@@ -181,7 +157,6 @@ const createDeskService = ({
   let sessionEvents = null;
   let answerEngine = null;
   let commands = null;
-  let leadValidation = null;
 
   outbox = createOutbox({
     store,
@@ -197,18 +172,6 @@ const createDeskService = ({
     },
   });
 
-  // Crew completion wakes the bound lead through the normal host send path.
-  // There is no direct chat message: only the lead talks to the user.
-  const crewNotices = crewNoticesOverride ?? createCrewNotices({
-    store,
-    cc,
-    host,
-    logger: log,
-    clock,
-    intervalMs: Number(env.TELEGRAM_DESK_CREW_NOTICE_INTERVAL_MS) || undefined,
-    getLeadSessionId: () => store.state.leadSessionId,
-  });
-
   sessionEvents = createSessionEvents({
     store,
     host,
@@ -222,10 +185,21 @@ const createDeskService = ({
 
   answerEngine = createAnswerEngine({ store, host, telegram, logger: log, clock });
 
-  const menu = menuOverride ?? createChamberMenu({
+  const workspace = workspaceOverride ?? createWorkspace({
+    store,
+    opencode,
+    host,
+    sessionEvents,
+    logger: log,
+    clock,
+  });
+
+  const menu = menuOverride ?? createSessionMenu({
     store,
     telegram,
-    cc,
+    workspace,
+    host,
+    sessionEvents,
     logger: log,
     clock,
     appUrl,
@@ -234,13 +208,12 @@ const createDeskService = ({
   commands = createCommands({
     store,
     host,
-    opencode,
+    workspace,
     sessionEvents,
     answerEngine,
     menu,
     transcribeVoice: typeof voice?.transcribe === 'function' ? (args) => voice.transcribe(args) : null,
     sendPhotos: typeof photos?.sendPhoto === 'function' ? (args) => photos.sendPhoto(args) : null,
-    cc,
     logger: log,
     getSettings: () => settings,
     clock,
@@ -299,11 +272,10 @@ const createDeskService = ({
       };
       await telegram.setMyCommands([
         { command: 'start', description: 'Pair this chat with a code' },
-        { command: 'status', description: 'Work in progress: crew and busy sessions' },
-        { command: 'sessions', description: 'Work view with session IDs' },
-        { command: 'digest', description: 'Summary since the last digest' },
-        { command: 'questions', description: 'Pending questions from the lead' },
-        { command: 'cc', description: 'Chamber Control menu: now, questions, crew, pulse' },
+        { command: 'menu', description: 'Choose a project and a session' },
+        { command: 'status', description: 'Current session and work in the project' },
+        { command: 'sessions', description: 'Open the session picker' },
+        { command: 'new', description: 'Create a session in the current project' },
         { command: 'help', description: 'Commands and reply routing' },
       ]).catch((error) => log.debug('Could not set bot commands', { code: error?.code }));
       lastError = null;
@@ -343,12 +315,6 @@ const createDeskService = ({
         settings = next;
         settingsReadAt = clock();
         settingsReady = true;
-        if (next.mediaTokenInvalid && !mediaTokenWarning) {
-          mediaTokenWarning = true;
-          log.warn('The lead-only media token setting is too short, too long or contains whitespace; using the generated media-token file');
-        } else if (!next.mediaTokenInvalid) {
-          mediaTokenWarning = false;
-        }
         if (tokenChanged) {
           telegram.setToken(next.botToken);
           botInfo = null;
@@ -380,9 +346,8 @@ const createDeskService = ({
   };
 
   const getStatus = () => {
-    const lead = store.leadSession();
-    const pendingFilter = lead.sessionId ?? (lead.paused ? '' : null);
-    const pending = sessionEvents.pendingCounts(pendingFilter);
+    const selected = store.selection();
+    const pending = sessionEvents.pendingCounts(selected?.sessionId ?? null);
     const effective = effectiveIds(settings.settingsAllowlist, store.state.pairedIds);
     const pairCode = store.activePairCode();
     return {
@@ -413,12 +378,17 @@ const createDeskService = ({
         invalid: settings.invalidAllowlist,
       },
       pairing: pairCode ? { code: formatPairCode(pairCode.code), expiresAt: pairCode.expiresAt } : null,
-      lead: {
-        sessionId: lead.sessionId,
-        title: lead.title,
-        setAt: lead.setAt,
-        paused: lead.paused,
-      },
+      selection: selected
+        ? {
+          sessionId: selected.sessionId,
+          title: selected.title,
+          projectId: selected.projectId,
+          projectName: selected.projectName,
+          directory: selected.directory,
+          chatId: selected.chatId,
+          setAt: selected.setAt,
+        }
+        : null,
       preferences: {
         notifyMode: sessionEvents.currentMode(),
         override: store.state.preferences.notifyMode,
@@ -430,18 +400,6 @@ const createDeskService = ({
         bySession: Object.fromEntries(pending.bySession),
       },
       events: store.state.recentEvents.slice(-20).reverse(),
-      media: {
-        tokenSource: settings.mediaToken ? 'setting' : 'file',
-        tokenSetting: {
-          present: settings.mediaTokenPresent,
-          valid: settings.mediaTokenPresent ? !settings.mediaTokenInvalid : null,
-        },
-      },
-      chamberControl: {
-        available: Boolean(cc?.available),
-        lastError: cc?.lastError ?? null,
-      },
-      crewNotices: store.crewNoticesStatus(),
       stats: { ...store.state.stats },
     };
   };
@@ -486,9 +444,15 @@ const createDeskService = ({
   };
 
   const handleNotifyMode = (body) => {
+    // A null mode clears the panel override and returns to the integration
+    // setting; the panel's "Use the integration setting" button sends it.
+    if (body?.mode === null) {
+      store.setNotifyPreference(null);
+      return { status: 200, body: { ok: true, mode: sessionEvents.currentMode(), override: null } };
+    }
     const mode = String(body?.mode ?? '').trim();
     if (!['all', 'active', 'off'].includes(mode)) {
-      return { status: 400, body: { ok: false, error: 'mode must be all, active or off' } };
+      return { status: 400, body: { ok: false, error: 'mode must be all, active, off or null' } };
     }
     store.setNotifyPreference(mode);
     return { status: 200, body: { ok: true, mode } };
@@ -532,271 +496,6 @@ const createDeskService = ({
     store.removePairedId(id);
     recomputePrimary();
     return { status: 200, body: { ok: true, status: getStatus() } };
-  };
-
-  // The host guest proxy and the agent-tool dispatcher expose no caller
-  // session id, so /media cannot compare an identity with the bound lead. The
-  // generated/fixed media token is the fallback barrier; the residual risk is
-  // documented in docs/mockup-approval.md.
-  const requestMediaToken = (req, url) => {
-    const header = req.headers['x-telegram-desk-media-token'];
-    if (typeof header === 'string' && header.trim()) return header.trim();
-    const query = url.searchParams.get('mediaToken');
-    return typeof query === 'string' ? query.trim() : '';
-  };
-
-  // A lead's mockup approval cannot show OpenChamber's question page in Telegram.
-  // The lead posts screenshots here first, then asks the approval question; the
-  // images and the card arrive in the bound chat in that order.
-  const mediaAuthDenied = () => ({
-    status: 403,
-    body: {
-      ok: false,
-      code: 'MEDIA_LEAD_ONLY',
-      error: 'Lead-only media token is required. Use the Media token integration setting or the media-token file in the Telegram Desk data folder.',
-    },
-  });
-
-  const handleMedia = async (body, providedToken = '') => {
-    if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
-      return mediaAuthDenied();
-    }
-    if (!settings.botToken) {
-      return {
-        status: 503,
-        body: {
-          ok: false,
-          code: 'NO_TOKEN',
-          error: 'Add a bot token in Settings → Integrations → Telegram Desk → Bot token.',
-        },
-      };
-    }
-    const chatId = store.state.primaryChatId;
-    const effective = effectiveIds(settings.settingsAllowlist, store.state.pairedIds);
-    if (!Number.isSafeInteger(chatId) || chatId === 0 || !effective.includes(chatId)) {
-      return {
-        status: 409,
-        body: {
-          ok: false,
-          code: 'MEDIA_NO_CHAT',
-          error: 'Pair a Telegram chat and set a primary chat before sending media.',
-        },
-      };
-    }
-    const lead = store.leadSession();
-    const directory = lead.sessionId
-      ? store.state.sessionRegistry[lead.sessionId]?.directory ?? null
-      : null;
-    try {
-      const sent = await media.send({
-        chatId,
-        images: body?.images,
-        caption: body?.caption,
-        text: body?.text,
-        sessionId: lead.sessionId ?? null,
-        sessionTitle: lead.title ?? null,
-        roots: allowedMediaRoots({ sessionDirectory: directory }),
-      });
-      await store.flush();
-      return { status: 200, body: { ok: true, chatId, ...sent } };
-    } catch (error) {
-      if (error instanceof MediaError) {
-        // A partial send may already have recorded image routes; persist them
-        // even though the call reports an error.
-        await store.flush();
-        log.warn('Media send failed', {
-          code: error.code,
-          status: error.status,
-          partial: error.partial === true,
-        });
-        return {
-          status: error.status ?? 400,
-          body: {
-            ok: false,
-            code: error.code ?? 'MEDIA_FAILED',
-            error: safeError(error).message ?? 'Media send failed.',
-            ...(Array.isArray(error.images) ? { images: error.images } : {}),
-            ...(error.sent ? { sent: error.sent } : {}),
-            ...(error.code === 'MEDIA_TEXT_FAILED' ? { partial: error.partial === true } : {}),
-            ...(error.telegram ? { telegram: error.telegram } : {}),
-          },
-        };
-      }
-      log.error('Media send crashed', safeError(error));
-      return { status: 500, body: { ok: false, error: 'Media send failed.' } };
-    }
-  };
-
-  const handleTypedNotify = async (body, providedToken = '') => {
-    if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
-      return mediaAuthDenied();
-    }
-    if (!settings.botToken) {
-      return {
-        status: 503,
-        body: {
-          ok: false,
-          code: 'NO_TOKEN',
-          error: 'Add a bot token in Settings → Integrations → Telegram Desk → Bot token.',
-        },
-      };
-    }
-    const chatId = store.state.primaryChatId;
-    const effective = effectiveIds(settings.settingsAllowlist, store.state.pairedIds);
-    if (!Number.isSafeInteger(chatId) || chatId === 0 || !effective.includes(chatId)) {
-      return {
-        status: 409,
-        body: {
-          ok: false,
-          code: 'MEDIA_NO_CHAT',
-          error: 'Pair a Telegram chat and set a primary chat before sending a notify.',
-        },
-      };
-    }
-    const lead = store.leadSession();
-    if (!lead.sessionId) {
-      return {
-        status: 409,
-        body: {
-          ok: false,
-          code: 'NOTIFY_NO_LEAD',
-          error: 'No Telegram lead is bound, so a typed notify cannot be accepted.',
-        },
-      };
-    }
-    const claimedSessionId = typeof body?.sessionId === 'string' ? body.sessionId.trim() : '';
-    if (!claimedSessionId || claimedSessionId !== lead.sessionId) {
-      return {
-        status: 403,
-        body: {
-          ok: false,
-          code: 'NOTIFY_LEAD_ONLY',
-          error: 'Typed notify is lead-only: pass the bound lead sessionId.',
-        },
-      };
-    }
-    const directory = store.state.sessionRegistry[lead.sessionId]?.directory ?? null;
-    try {
-      const sent = await typedNotify.send({
-        chatId,
-        type: body?.type,
-        text: body?.text,
-        images: body?.images,
-        requestId: body?.requestId,
-        sessionId: lead.sessionId ?? null,
-        sessionTitle: lead.title ?? null,
-        roots: allowedMediaRoots({ sessionDirectory: directory }),
-      });
-      await store.flush();
-      return { status: 200, body: { ok: true, chatId, ...sent } };
-    } catch (error) {
-      if (error instanceof MediaError || error instanceof TypedNotifyError) {
-        await store.flush();
-        log.warn('Typed notify failed', {
-          code: error.code,
-          status: error.status,
-        });
-        return {
-          status: error.status ?? 400,
-          body: {
-            ok: false,
-            code: error.code ?? 'NOTIFY_FAILED',
-            error: safeError(error).message ?? 'Notify failed.',
-            ...(Array.isArray(error.images) ? { images: error.images } : {}),
-            ...(error.sent ? { sent: error.sent } : {}),
-            ...(error.code === 'MEDIA_TEXT_FAILED' ? { partial: error.partial === true } : {}),
-            ...(error.telegram ? { telegram: error.telegram } : {}),
-          },
-        };
-      }
-      log.error('Typed notify crashed', safeError(error));
-      return { status: 500, body: { ok: false, error: 'Notify failed.' } };
-    }
-  };
-
-  const findLeadCandidate = async (sessionId) => {
-    const sessions = await commands.listSessions({ includeSubagents: true, withStatus: false, limit: 100 });
-    const found = sessions.find((session) => session.id === sessionId);
-    if (found) return found;
-    // OpenCode's list is capped and archives disappear from it. The host knows the
-    // session directly; a 404 there means it no longer exists.
-    if (host.available) {
-      try {
-        await host.sessions.status(sessionId);
-        const registry = store.state.sessionRegistry[sessionId] ?? {};
-        return {
-          id: sessionId,
-          title: registry.title ?? null,
-          parentId: registry.parentId ?? null,
-          directory: registry.directory ?? null,
-          updatedAt: registry.updatedAt ?? 0,
-        };
-      } catch (error) {
-        if (error?.status === 404 || error?.code === 'NOT_FOUND') return null;
-      }
-    }
-    return null;
-  };
-
-  const handleLead = async (body) => {
-    const raw = body?.sessionId;
-    if (raw === null || raw === undefined || raw === '') {
-      store.clearLeadSession();
-      await store.flush();
-      return { status: 200, body: { ok: true, lead: getStatus().lead } };
-    }
-    const sessionId = typeof raw === 'string' ? raw.trim() : '';
-    if (!sessionId || sessionId.length > 200 || !/^[A-Za-z0-9_-]+$/.test(sessionId)) {
-      return { status: 400, body: { ok: false, error: 'sessionId must be a session id or null' } };
-    }
-    const session = await findLeadCandidate(sessionId);
-    if (!session) {
-      return { status: 404, body: { ok: false, error: `Session ${sessionId} was not found.` } };
-    }
-    if (session.parentId) {
-      return { status: 400, body: { ok: false, error: 'Choose a top-level session, not a subagent session.' } };
-    }
-    store.setLeadSession({ sessionId, title: session.title ?? null });
-    // The lead's own directory is one of the folders the media endpoint may read,
-    // so keep it even when no session event has registered the session yet.
-    if (session.directory) store.touchSession(sessionId, { directory: session.directory });
-    // Cards and queued sends that belong to other sessions must not arrive after the bind.
-    await sessionEvents.enforceLead({ closeCards: true });
-    await store.flush();
-    return { status: 200, body: { ok: true, lead: getStatus().lead } };
-  };
-
-  /**
-   * A restart cannot replay a `session-deleted` or `session-archived` that happened
-   * while the service was down. Check the persisted lead once, after state load. A
-   * confirmed archived lead is gone for delivery even if the host still resolves it;
-   * otherwise only both sources proving absence clears the binding. A transient
-   * failure or an incomplete list keeps it. The binding is captured up front and
-   * re-checked before clearing, so a panel bind or a live event wins over the probe.
-   */
-  const validateLeadBinding = async () => {
-    const sessionId = store.state.leadSessionId;
-    if (!sessionId) return { outcome: 'no-lead' };
-    const setAt = store.state.leadSetAt;
-    const presence = await probeLeadPresence({ sessionId, opencode, host });
-    if (presence.outcome !== 'missing' && presence.outcome !== 'archived') return presence;
-    if (store.state.leadSessionId !== sessionId || store.state.leadSetAt !== setAt) {
-      return { ...presence, outcome: 'changed' };
-    }
-    const archived = presence.outcome === 'archived';
-    const result = await sessionEvents.removeLeadSession({
-      sessionId,
-      title: store.state.leadSessionTitle,
-      reason: archived ? 'archived' : 'missing',
-      offline: true,
-    });
-    await store.flush();
-    if (result.removed) {
-      log.info('Cleared a Telegram lead that was removed while the service was offline', {
-        archived,
-      });
-    }
-    return { ...presence, ...result };
   };
 
   const handleHttp = async (req, res) => {
@@ -859,7 +558,7 @@ const createDeskService = ({
       return;
     }
     if (pathname === '/sessions' && method === 'GET') {
-      const sessions = await commands.listSessions({ withStatus: true, limit: 25 });
+      const sessions = await workspace.listSessions({ withStatus: true, limit: 100 });
       sendJson(res, 200, { ok: true, sessions });
       return;
     }
@@ -872,16 +571,6 @@ const createDeskService = ({
       sendJson(res, 200, handlePairCode());
       return;
     }
-    if (pathname === '/lead' && method === 'POST') {
-      const body = parseJson(await readBody(req));
-      if (!body) {
-        sendJson(res, 400, { ok: false, error: 'invalid json' });
-        return;
-      }
-      const result = await handleLead(body);
-      sendJson(res, result.status, result.body);
-      return;
-    }
     if (pathname === '/notify-mode' && method === 'POST') {
       const body = parseJson(await readBody(req));
       if (!body) {
@@ -890,51 +579,6 @@ const createDeskService = ({
       }
       const result = handleNotifyMode(body);
       sendJson(res, result.status, result.body);
-      return;
-    }
-    if (pathname === '/media' && method === 'POST') {
-      const providedToken = requestMediaToken(req, url);
-      // Authenticate before reading a potentially large or malformed body.
-      if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
-        const denied = mediaAuthDenied();
-        sendJson(res, denied.status, denied.body);
-        return;
-      }
-      const body = parseJson(await readBody(req));
-      if (!body) {
-        sendJson(res, 400, { ok: false, error: 'invalid json' });
-        return;
-      }
-      const result = await handleMedia(body, providedToken);
-      sendJson(res, result.status, result.body);
-      return;
-    }
-    if (pathname === '/notify' && method === 'POST') {
-      const providedToken = requestMediaToken(req, url);
-      if (!mediaAuth.verify(providedToken, settings.mediaToken)) {
-        const denied = mediaAuthDenied();
-        sendJson(res, denied.status, denied.body);
-        return;
-      }
-      const body = parseJson(await readBody(req));
-      if (!body) {
-        sendJson(res, 400, { ok: false, error: 'invalid json' });
-        return;
-      }
-      const result = await handleTypedNotify(body, providedToken);
-      sendJson(res, result.status, result.body);
-      return;
-    }
-    if (pathname === '/crew-notify' && method === 'POST') {
-      const body = parseJson(await readBody(req));
-      if (!body || typeof body.enabled !== 'boolean') {
-        sendJson(res, 400, { ok: false, error: 'enabled must be true or false' });
-        return;
-      }
-      const enabled = store.setCrewNoticesEnabled(body.enabled);
-      await store.flush();
-      if (enabled && typeof crewNotices?.poll === 'function') void crewNotices.poll();
-      sendJson(res, 200, { ok: true, crewNotices: store.crewNoticesStatus() });
       return;
     }
     if (pathname === '/allowlist/remove' && method === 'POST') {
@@ -1145,13 +789,13 @@ const createDeskService = ({
       return;
     }
 
-    // A card from another session (or any card while a removed lead paused delivery)
-    // must never reach the host. Close it and report stale.
-    const lead = store.leadSession();
-    const staleLead = (lead.sessionId && payload.sessionId !== lead.sessionId)
-      || (!lead.sessionId && lead.paused);
-    if (staleLead) {
-      const note = 'This card belongs to a session that is not the Telegram lead.';
+    // A card from a session that is no longer selected must never reach the
+    // host. Close it and report stale; the menu can still be used because menu
+    // callbacks are handled before this point.
+    const current = store.selection();
+    const staleSelection = !current?.sessionId || payload.sessionId !== current.sessionId;
+    if (staleSelection) {
+      const note = 'This card belongs to a session that is not the current Telegram selection.';
       if (payload.kind === 'permission') {
         const permission = store.state.permissions[payload.requestId];
         if (permission && !permission.closed) await sessionEvents.closePermission(permission, note);
@@ -1162,7 +806,7 @@ const createDeskService = ({
       store.markCallback(callbackId, 'stale');
       await telegram.answerCallbackQuery({
         callbackQueryId: callbackId,
-        text: 'This card belongs to a session that is not the Telegram lead.',
+        text: 'This card belongs to a session that is not the current selection.',
       }).catch(() => {});
       await store.flush();
       return;
@@ -1295,7 +939,6 @@ const createDeskService = ({
 
   const start = async () => {
     await store.load();
-    await mediaAuth.load();
     // A sidecar URL saved from the panel outlives a restart; apply it before the
     // HTTP route can answer so status and voice notes agree.
     if (store.state.voiceSttUrl && typeof voice?.setSidecarUrl === 'function') {
@@ -1303,8 +946,8 @@ const createDeskService = ({
     }
     startedAt = clock();
     recomputePrimary();
-    // State survives a restart with queued cards that may predate the binding.
-    await sessionEvents.enforceLead();
+    // State survives a restart with queued cards that may predate a selection.
+    await sessionEvents.enforceSelection({ closeCards: true });
     // A question may have been answered in OpenChamber while TD was down; the
     // host sends no question-resolved event, so close cards whose session is no
     // longer waiting before the first menu/status read.
@@ -1336,17 +979,8 @@ const createDeskService = ({
       const pruneTimer = setInterval(() => store.prune(), 5 * 60 * 1000);
       for (const timer of [settingsTimer, outboxTimer, pruneTimer]) timer.unref?.();
       timers.push(settingsTimer, outboxTimer, pruneTimer);
-      crewNotices?.start?.();
       void pollLoop();
     }
-    // After state load and the host/OpenCode clients exist. Exactly once: an unknown
-    // result is not retried, so a transient outage cannot later clear a live lead.
-    leadValidation = Promise.resolve()
-      .then(() => validateLeadBinding())
-      .catch((error) => {
-        log.warn('Could not validate the Telegram lead', { code: error?.code });
-        return { outcome: 'unknown' };
-      });
     return { port: actualPort };
   };
 
@@ -1354,7 +988,6 @@ const createDeskService = ({
     if (stopping) return;
     stopping = true;
     pollController?.abort();
-    crewNotices?.stop?.();
     for (const timer of timers.splice(0)) clearInterval(timer);
     if (server) {
       const closed = new Promise((resolve) => server.close(() => resolve()));
@@ -1372,10 +1005,6 @@ const createDeskService = ({
     handleTelegramUpdate,
     processUpdate,
     refreshSettings,
-    validateLeadBinding,
-    get leadValidation() {
-      return leadValidation;
-    },
     get port() {
       return actualPort;
     },
@@ -1390,11 +1019,7 @@ const createDeskService = ({
     commands,
     reactions,
     menu,
-    cc,
-    crewNotices,
-    media,
-    mediaAuth,
-    typedNotify,
+    workspace,
     openui,
     telegram,
     getBotInfo: () => botInfo,

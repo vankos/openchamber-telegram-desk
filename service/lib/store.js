@@ -27,28 +27,13 @@ const defaultState = () => ({
   lastSessionLists: {},
   menuRefs: {},
   menuPrompts: {},
-  leadSessionId: null,
-  leadSessionTitle: null,
-  leadSetAt: null,
-  leadPaused: false,
+  selection: null,
+  lastProject: null,
   voiceSttUrl: null,
   voiceSttUrlSetAt: null,
-  crewNotices: {
-    enabled: true,
-    initialized: false,
-    cursor: 0,
-    notified: {},
-    lastPollAt: 0,
-    lastSentAt: 0,
-    wakes: 0,
-    lastWakeAt: 0,
-    lastError: null,
-  },
   preferences: { notifyMode: null },
   outbox: [],
-  typedNotifies: {},
   recentEvents: [],
-  lastDigestAt: {},
   stats: { events: 0, sent: 0, answers: 0, errors: 0, ignored: 0 },
 });
 
@@ -70,6 +55,44 @@ const mergeState = (base, incoming) => {
 };
 
 const mapValues = (map) => (isObject(map) ? map : {});
+
+const cleanText = (value) => {
+  if (typeof value !== 'string') return null;
+  const text = value.trim();
+  return text || null;
+};
+
+const normalizeSelection = (value) => {
+  if (!isObject(value)) return null;
+  const sessionId = cleanText(value.sessionId);
+  if (!sessionId) return null;
+  const setAt = Number(value.setAt);
+  const chatId = Number(value.chatId);
+  return {
+    sessionId,
+    title: cleanText(value.title),
+    projectId: cleanText(value.projectId),
+    projectName: cleanText(value.projectName),
+    directory: cleanText(value.directory),
+    chatId: Number.isSafeInteger(chatId) && chatId !== 0 ? chatId : null,
+    setAt: Number.isFinite(setAt) && setAt > 0 ? setAt : null,
+  };
+};
+
+const normalizeProjectTarget = (value) => {
+  if (!isObject(value)) return null;
+  const id = cleanText(value.id);
+  const name = cleanText(value.name);
+  const directory = cleanText(value.directory);
+  if (!id && !directory) return null;
+  const at = Number(value.at);
+  return {
+    id,
+    name,
+    directory,
+    at: Number.isFinite(at) && at > 0 ? at : null,
+  };
+};
 
 const pruneByAge = (map, getAt, cutoff, maxEntries = 0) => {
   for (const [key, value] of Object.entries(map)) {
@@ -105,6 +128,23 @@ class Store {
       const raw = await fs.readFile(this.file, 'utf8');
       const parsed = JSON.parse(raw);
       this.state = mergeState(defaultState(), parsed);
+      // 1.18 stored one global lead. Carry it over as the initial selection so
+      // an upgrade does not leave the bot without a target; the project is
+      // resolved from the registry when the menu is opened.
+      if (!this.state.selection && typeof parsed?.leadSessionId === 'string' && parsed.leadSessionId.trim()) {
+        const setAt = Number(parsed.leadSetAt);
+        this.state.selection = {
+          sessionId: parsed.leadSessionId.trim(),
+          title: typeof parsed.leadSessionTitle === 'string' && parsed.leadSessionTitle.trim()
+            ? parsed.leadSessionTitle.trim()
+            : null,
+          projectId: null,
+          projectName: null,
+          directory: null,
+          chatId: null,
+          setAt: Number.isFinite(setAt) && setAt > 0 ? setAt : null,
+        };
+      }
     } catch (error) {
       if (error?.code !== 'ENOENT') {
         this.logger?.warn('Could not read state, starting fresh', { code: error?.code, message: error?.message });
@@ -128,22 +168,9 @@ class Store {
     state.pairedIds = state.pairedIds.filter((id) => Number.isSafeInteger(id) && id !== 0);
     if (!Number.isSafeInteger(state.primaryChatId) || state.primaryChatId === 0) state.primaryChatId = null;
     for (const key of ['messages', 'refs', 'forms', 'permissions', 'processedCallbacks', 'seenEvents', 'seenUpdates', 'reactions',
-      'sessionRegistry', 'watchedSessions', 'pairAttempts', 'lastDigestAt', 'lastSessionLists', 'menuRefs', 'menuPrompts']) {
+      'sessionRegistry', 'watchedSessions', 'pairAttempts', 'lastSessionLists', 'menuRefs', 'menuPrompts']) {
       state[key] = mapValues(state[key]);
     }
-    if (typeof state.leadSessionId === 'string') {
-      state.leadSessionId = state.leadSessionId.trim() || null;
-    } else {
-      state.leadSessionId = null;
-    }
-    if (!state.leadSessionId) {
-      state.leadSessionTitle = null;
-      state.leadSetAt = null;
-    } else {
-      if (typeof state.leadSessionTitle !== 'string' || !state.leadSessionTitle.trim()) state.leadSessionTitle = null;
-      if (!Number.isFinite(state.leadSetAt) || state.leadSetAt <= 0) state.leadSetAt = null;
-    }
-    state.leadPaused = state.leadPaused === true;
     if (typeof state.voiceSttUrl === 'string') {
       state.voiceSttUrl = state.voiceSttUrl.trim() || null;
     } else {
@@ -151,22 +178,8 @@ class Store {
     }
     if (!state.voiceSttUrl) state.voiceSttUrlSetAt = null;
     else if (!Number.isFinite(state.voiceSttUrlSetAt) || state.voiceSttUrlSetAt <= 0) state.voiceSttUrlSetAt = null;
-    if (!isObject(state.crewNotices)) {
-      state.crewNotices = { enabled: true, initialized: false, cursor: 0, notified: {}, lastPollAt: 0, lastSentAt: 0, lastError: null };
-    }
-    const notices = state.crewNotices;
-    notices.enabled = notices.enabled !== false;
-    notices.initialized = notices.initialized === true;
-    if (!Number.isFinite(notices.cursor) || notices.cursor < 0) notices.cursor = 0;
-    notices.notified = mapValues(notices.notified);
-    for (const [id, finishedAt] of Object.entries(notices.notified)) {
-      if (!Number.isFinite(finishedAt) || finishedAt <= 0) delete notices.notified[id];
-    }
-    for (const key of ['lastPollAt', 'lastSentAt', 'lastWakeAt']) {
-      if (!Number.isFinite(notices[key]) || notices[key] < 0) notices[key] = 0;
-    }
-    if (!Number.isFinite(notices.wakes) || notices.wakes < 0) notices.wakes = 0;
-    if (typeof notices.lastError !== 'string' || !notices.lastError.trim()) notices.lastError = null;
+    state.selection = normalizeSelection(state.selection);
+    state.lastProject = normalizeProjectTarget(state.lastProject);
     if (!isObject(state.preferences)) state.preferences = { notifyMode: null };
     if (!['all', 'active', 'off', null].includes(state.preferences.notifyMode)) state.preferences.notifyMode = null;
     if (!Array.isArray(state.outbox)) state.outbox = [];
@@ -230,7 +243,6 @@ class Store {
     pruneByAge(state.permissions, (v) => v?.at ?? 0, now - 7 * DAY);
     pruneByAge(state.sessionRegistry, (v) => v?.updatedAt ?? 0, now - 30 * DAY);
     pruneByAge(state.watchedSessions, (v) => v ?? 0, now - 2 * DAY);
-    pruneByAge(state.lastDigestAt, (v) => v ?? 0, now - 180 * DAY, 20);
     for (const [ref, entry] of Object.entries(state.menuRefs)) {
       if (!entry || !Number.isFinite(entry.expiresAt) || entry.expiresAt <= now) delete state.menuRefs[ref];
     }
@@ -260,7 +272,6 @@ class Store {
     state.outbox = state.outbox
       .filter((item) => (item?.attempts ?? 0) < 8 && (item?.createdAt ?? 0) > now - 2 * DAY)
       .slice(-100);
-    pruneByAge(state.typedNotifies, (value) => value?.at ?? 0, now - 10 * 60 * 1000, 200);
     state.recentEvents = state.recentEvents.slice(-40);
     this.touch();
   }
@@ -323,18 +334,6 @@ class Store {
 
   messageRoute(chatId, messageId) {
     return this.state.messages[`${chatId}:${messageId}`] ?? null;
-  }
-
-  getTypedNotify(key) {
-    if (!key) return null;
-    const entry = this.state.typedNotifies[`notify:${key}`];
-    return entry?.result ? entry : null;
-  }
-
-  recordTypedNotify(key, result) {
-    if (!key || !result) return;
-    this.state.typedNotifies[`notify:${key}`] = { at: this.clock(), result };
-    this.touch();
   }
 
   addRef(ref, data) {
@@ -525,137 +524,85 @@ class Store {
   }
 
   /**
-   * Crew completion notices. The cursor is the newest finishedAt already
-   * handled; `notified` keeps the ids so an overlapping poll or a restart does
-   * not send the same task twice. Enabling after it was off seeds again on the
-   * next poll, so tasks finished while notices were off are not replayed.
+   * The session the Telegram menu selected. Events, plain messages, voice
+   * notes and photos target it; `chatId` is the chat that made the choice, so
+   * question cards return to the same conversation.
    */
-  crewNoticesEnabled() {
-    return this.state.crewNotices.enabled !== false;
+  selection() {
+    return this.state.selection ? { ...this.state.selection } : null;
   }
 
-  setCrewNoticesEnabled(enabled) {
-    const next = enabled !== false;
-    const state = this.state.crewNotices;
-    if (state.enabled === next) return next;
-    state.enabled = next;
-    if (next) state.initialized = false;
-    this.touch();
-    return next;
-  }
-
-  seedCrewNotices(cursor, at = this.clock()) {
-    const state = this.state.crewNotices;
-    const value = Number(cursor);
-    state.initialized = true;
-    state.cursor = Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0;
-    state.lastPollAt = at;
-    state.lastError = null;
-    this.touch();
-    return state.cursor;
-  }
-
-  crewTaskNotified(taskId) {
-    return Object.prototype.hasOwnProperty.call(this.state.crewNotices.notified, taskId);
-  }
-
-  markCrewTaskNotified(taskId, finishedAt, at = this.clock()) {
-    if (!taskId) return;
-    const state = this.state.crewNotices;
-    const when = Number(finishedAt);
-    if (!Number.isFinite(when) || when <= 0) return;
-    state.notified[taskId] = when;
-    state.cursor = Math.max(state.cursor, when);
-    state.lastPollAt = at;
-    state.lastError = null;
-    const keys = Object.keys(state.notified);
-    if (keys.length > 300) {
-      keys
-        .sort((a, b) => state.notified[a] - state.notified[b])
-        .slice(0, keys.length - 300)
-        .forEach((key) => delete state.notified[key]);
-    }
-    this.touch();
-  }
-
-  recordCrewNoticesPoll(at, error = null) {
-    // Poll bookkeeping is in memory only: lastPollAt/lastError are shown in the
-    // panel and a state write every interval would be noise. The cursor and the
-    // notified ids above are the durable watermark.
-    const state = this.state.crewNotices;
-    state.lastPollAt = Number.isFinite(at) && at > 0 ? at : this.clock();
-    state.lastError = typeof error === 'string' && error.trim() ? error.trim().slice(0, 500) : null;
-  }
-
-  recordCrewWake(at = this.clock()) {
-    const state = this.state.crewNotices;
-    state.wakes += 1;
-    state.lastWakeAt = Number.isFinite(at) && at > 0 ? at : this.clock();
-    state.lastPollAt = state.lastWakeAt;
-    state.lastError = null;
-    this.touch();
-  }
-
-  crewNoticesStatus() {
-    const state = this.state.crewNotices;
-    return {
-      enabled: state.enabled !== false,
-      initialized: state.initialized === true,
-      cursor: state.cursor,
-      lastPollAt: state.lastPollAt,
-      lastWakeAt: state.lastWakeAt,
-      wakes: state.wakes,
-      lastError: state.lastError,
-      handled: Object.keys(state.notified).length,
-    };
-  }
-
-  leadSession() {
-    if (!this.state.leadSessionId) {
-      return { sessionId: null, title: null, setAt: null, paused: this.state.leadPaused === true };
-    }
-    return {
-      sessionId: this.state.leadSessionId,
-      title: this.state.leadSessionTitle,
-      setAt: this.state.leadSetAt,
-      paused: false,
-    };
-  }
-
-  /**
-   * Bind the one session whose events, commands and replies are allowed to reach
-   * Telegram. Setting a lead always lifts a pause left by a removed lead.
-   */
-  setLeadSession({ sessionId, title = null } = {}) {
+  setSelection({ sessionId, title = null, projectId = null, projectName = null, directory = null, chatId = null } = {}) {
     if (typeof sessionId !== 'string' || !sessionId.trim()) return null;
-    this.state.leadSessionId = sessionId.trim();
-    this.state.leadSessionTitle = typeof title === 'string' && title.trim() ? title.trim() : null;
-    this.state.leadSetAt = this.clock();
-    this.state.leadPaused = false;
+    this.state.selection = {
+      sessionId: sessionId.trim(),
+      title: typeof title === 'string' && title.trim() ? title.trim() : null,
+      projectId: typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null,
+      projectName: typeof projectName === 'string' && projectName.trim() ? projectName.trim() : null,
+      directory: typeof directory === 'string' && directory.trim() ? directory.trim() : null,
+      chatId: Number.isSafeInteger(chatId) && chatId !== 0 ? chatId : null,
+      setAt: this.clock(),
+    };
+    this.state.watchedSessions[sessionId.trim()] = this.clock();
     this.touch();
-    return this.leadSession();
+    return this.selection();
   }
 
-  /**
-   * Remove the binding without choosing another session. `paused` keeps delivery off
-   * until a person picks a new lead (used when the lead is deleted or archived).
-   */
-  clearLeadSession({ paused = false } = {}) {
-    const previous = this.leadSession();
-    this.state.leadSessionId = null;
-    this.state.leadSessionTitle = null;
-    this.state.leadSetAt = null;
-    this.state.leadPaused = paused === true;
+  clearSelection() {
+    const previous = this.selection();
+    this.state.selection = null;
     this.touch();
     return previous;
   }
 
-  setLeadTitle(title) {
-    if (!this.state.leadSessionId) return;
+  setSelectionTitle(title) {
+    if (!this.state.selection) return;
     const next = typeof title === 'string' && title.trim() ? title.trim() : null;
-    if (next === this.state.leadSessionTitle) return;
-    this.state.leadSessionTitle = next;
+    if (next === this.state.selection.title) return;
+    this.state.selection.title = next;
     this.touch();
+  }
+
+  setSelectionProject({ projectId = null, projectName = null, directory = null } = {}) {
+    if (!this.state.selection) return;
+    let changed = false;
+    if (projectId !== undefined) {
+      const next = typeof projectId === 'string' && projectId.trim() ? projectId.trim() : null;
+      if (next !== this.state.selection.projectId) {
+        this.state.selection.projectId = next;
+        changed = true;
+      }
+    }
+    if (projectName !== undefined) {
+      const next = typeof projectName === 'string' && projectName.trim() ? projectName.trim() : null;
+      if (next !== this.state.selection.projectName) {
+        this.state.selection.projectName = next;
+        changed = true;
+      }
+    }
+    if (directory !== undefined) {
+      const next = typeof directory === 'string' && directory.trim() ? directory.trim() : null;
+      if (next !== this.state.selection.directory) {
+        this.state.selection.directory = next;
+        changed = true;
+      }
+    }
+    if (changed) this.touch();
+  }
+
+  setLastProject({ id = null, name = null, directory = null } = {}) {
+    this.state.lastProject = {
+      id: typeof id === 'string' && id.trim() ? id.trim() : null,
+      name: typeof name === 'string' && name.trim() ? name.trim() : null,
+      directory: typeof directory === 'string' && directory.trim() ? directory.trim() : null,
+      at: this.clock(),
+    };
+    this.touch();
+    return this.lastProject();
+  }
+
+  lastProject() {
+    return this.state.lastProject ? { ...this.state.lastProject } : null;
   }
 
   /**
@@ -681,15 +628,6 @@ class Store {
 
   lastSessionList(chatId) {
     return this.state.lastSessionLists[String(chatId)] ?? [];
-  }
-
-  setLastDigest(chatId, at = this.clock()) {
-    this.state.lastDigestAt[String(chatId)] = at;
-    this.touch();
-  }
-
-  lastDigest(chatId) {
-    return this.state.lastDigestAt[String(chatId)] ?? 0;
   }
 
   addMenuRef(ref, data) {

@@ -1,8 +1,8 @@
 {
   "name": "openchamber-telegram-desk",
-  "version": "1.18.0",
+  "version": "2.1.0",
   "private": true,
-  "description": "Two-way Telegram bridge for OpenChamber sessions: questions, permissions, commands and reply routing.",
+  "description": "Two-way Telegram bridge for OpenChamber: project and session picker, questions, permissions, commands and reply routing.",
   "license": "MIT",
   "openchamber": {
     "apiVersion": 1,
@@ -43,7 +43,7 @@
       },
       "integration": {
         "name": "Telegram Desk",
-        "description": "Telegram bot token and allowlist. Paste the token into the Bot token setting; the API token and Connect controls are not used. The token is never shown to the panel.",
+        "description": "Bot token, optional chat allowlist and the default turn-notification mode. The token is never shown to the panel.",
         "token": {
           "apiOrigin": "https://api.telegram.org",
           "scheme": "raw"
@@ -51,21 +51,16 @@
         "settings": [
           {
             "id": "bot-token",
-            "label": "Bot token used by the service (paste here, not in the API token field)",
+            "label": "Bot token",
             "secret": true
           },
           {
             "id": "allowlist",
-            "label": "Allowed Telegram user/chat IDs (comma-separated)"
-          },
-          {
-            "id": "media-token",
-            "label": "Lead-only media token for POST /media (optional; empty uses the generated file)",
-            "secret": true
+            "label": "Allowed Telegram chat IDs (advanced, comma-separated)"
           },
           {
             "id": "notify",
-            "label": "Turn notifications: all, active, or off (default all)"
+            "label": "Default turn notifications: all, active, or off"
           }
         ]
       }

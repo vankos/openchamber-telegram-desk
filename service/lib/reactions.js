@@ -2,7 +2,7 @@
 
 // Telegram message reactions: a 👍/✅/❤️/👌 or 👎/❌ on a permission card or
 // on an unambiguous yes/no question is the same answer as pressing its button.
-// Everything else is one compact prompt to the lead; nothing is guessed when
+// Everything else is one compact prompt to the selected session; nothing is guessed when
 // the target is closed or more than one answer is possible.
 
 const { visibleFields } = require('./forms');
@@ -178,12 +178,12 @@ const createReactionHandler = ({
   };
 
   // A card can only be answered while it is still open and belongs to the
-  // current lead. Otherwise the reaction is information for the lead, not a
-  // click: the card may have been closed or replaced already.
+  // current selection. Otherwise the reaction is information for the selected
+  // session, not a click: the card may have been closed or replaced already.
   const canAnswer = (sessionId) => {
-    const lead = store.leadSession();
-    if (!lead.sessionId) return false;
-    return sessionId === lead.sessionId;
+    const current = store.selection();
+    if (!current?.sessionId) return false;
+    return sessionId === current.sessionId;
   };
 
   const autoAnswer = async (target, decision) => {
@@ -213,17 +213,17 @@ const createReactionHandler = ({
     return null;
   };
 
-  const forwardToLead = async (target, labels, messageId) => {
-    const lead = store.leadSession();
-    if (!lead.sessionId) {
-      logger?.debug?.('Telegram reaction not forwarded: no lead', { messageId });
+  const forwardToSelection = async (target, labels, messageId) => {
+    const current = store.selection();
+    if (!current?.sessionId) {
+      logger?.debug?.('Telegram reaction not forwarded: no selection', { messageId });
       return false;
     }
     const text = `Пользователь отреагировал ${labels.join(' ')} ${targetPhrase(target, messageId)}.`;
     try {
-      await host.sessions.send(lead.sessionId, text);
-      store.watchSession(lead.sessionId);
-      logger?.info?.('Telegram reaction forwarded to the lead', { messageId, reactions: labels.length });
+      await host.sessions.send(current.sessionId, text);
+      store.watchSession(current.sessionId);
+      logger?.info?.('Telegram reaction forwarded to the selected session', { messageId, reactions: labels.length });
       return true;
     } catch (error) {
       logger?.warn?.('Could not forward a Telegram reaction', { code: error?.code, status: error?.status });
@@ -240,11 +240,11 @@ const createReactionHandler = ({
     if (!Number.isSafeInteger(chatId) || !Number.isSafeInteger(messageId)) return;
     if (!user || user.is_bot) return;
     if (!Number.isSafeInteger(userId)) return;
-    // Reactions are user input from the one chat the desk talks to. The
-    // allowlist still has to accept the user, like any other update; the
-    // primary chat gate is stricter than the chat-or-user rule used by
-    // commands.
-    if (store.state.primaryChatId !== chatId) return;
+    // Reactions are user input from the chat that selected the current session
+    // (or the primary chat before a choice). The allowlist still has to accept
+    // the user, like any other update.
+    const activeChatId = store.selection()?.chatId ?? store.state.primaryChatId;
+    if (activeChatId !== chatId) return;
     if (!commands.isAllowed({ userId, chatId })) return;
     if (typeof commands.currentAllowlist === 'function') {
       const effective = commands.currentAllowlist().effective ?? [];
@@ -279,7 +279,7 @@ const createReactionHandler = ({
       }
     }
 
-    if (!answered) await forwardToLead(target, fresh, messageId);
+    if (!answered) await forwardToSelection(target, fresh, messageId);
 
     for (const label of fresh) store.markReaction(`${chatId}:${messageId}:${userId}:${label}`);
     await store.flush();

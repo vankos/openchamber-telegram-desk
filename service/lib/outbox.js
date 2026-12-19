@@ -55,9 +55,9 @@ const createOutbox = ({
       onDelivered?.(item, message);
     };
 
-    // A lead reply may carry photos. Send them first so the captioned album
+    // A session reply may carry photos. Send them first so the captioned album
     // appears above any separate text; every Telegram message id is mapped back
-    // to the session, so replying to any photo still routes to the lead.
+    // to the session, so replying to any photo still routes to it.
     const deliverMedia = async () => {
       const photos = Array.isArray(item.photos) ? item.photos : [];
       if (!photos.length) return { last: null };

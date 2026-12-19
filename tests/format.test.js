@@ -11,14 +11,13 @@ const {
   formatPermission,
   formatTurnFinished,
   formatTurnFailed,
-  formatCrewTaskNotice,
   formatStatus,
-  formatSessions,
-  formatDigest,
   formatStartHelp,
   formatHelp,
   formatNewSession,
   formatTestMessage,
+  formatNoSelection,
+  formatSelectionRemoved,
 } = require('../service/lib/format');
 const { hasOpenUiBlocks } = require('../service/lib/openui-lang');
 
@@ -146,58 +145,11 @@ test('formatTurnFailed includes the error type', () => {
   assert.match(card.text, /rate limited/);
 });
 
-test('formatCrewTaskNotice names all workers, outcome, duration and a bounded summary', () => {
-  const workers = [
-    { id: 'wrk_a', name: 'Ada' },
-    { id: 'wrk_b', name: 'Bea' },
-  ];
-  const card = formatCrewTaskNotice({
-    task: {
-      id: 'ctask_1',
-      title: 'Ship the card',
-      status: 'done',
-      outcome: 'done',
-      workers,
-      startedAt: 10_000,
-      finishedAt: 70_000,
-      report: { outcome: 'done', summary: 'The card ships.', workers },
-    },
-    now: 70_000,
-  });
-  assert.match(card.text, /Crew task done/);
-  assert.match(card.text, /Ship the card/);
-  assert.match(card.text, /Workers: Ada, Bea/);
-  assert.match(card.text, /Outcome: done · 1m/);
-  assert.match(card.text, /The card ships/);
-  assert.doesNotMatch(card.plain, /Reply to this message/i, 'no continue footer');
-  assert.doesNotMatch(card.plain, /continue the session/i);
-});
-
-test('formatCrewTaskNotice handles a failed task and clips the summary', () => {
-  const long = 'x'.repeat(900);
-  const card = formatCrewTaskNotice({
-    task: {
-      id: 'ctask_2',
-      title: 'Break it',
-      status: 'failed',
-      workers: [{ id: 'wrk_a', name: 'Ada' }],
-      startedAt: 10_000,
-      finishedAt: 40_000,
-      error: 'exit 1',
-      report: { outcome: 'failed', summary: long },
-    },
-    now: 40_000,
-  });
-  assert.match(card.text, /Crew task failed/);
-  assert.match(card.text, /Workers: Ada/);
-  assert.match(card.text, /Outcome: failed · 30s/);
-  assert.match(card.plain, /…/);
-  assert.ok(card.plain.length < 1000, 'the summary is bounded');
-  assert.doesNotMatch(card.plain, /Reply to this message/i);
-});
-
-test('formatStatus shows work counts and escapes busy session titles', () => {
+test('formatStatus names the selected session and lists other work', () => {
   const card = formatStatus({
+    selection: { sessionId: 'ses_a', title: '<b>A</b>', projectName: 'Repo' },
+    project: { name: 'Repo', directory: '/repo' },
+    session: { id: 'ses_a', title: '<b>A</b>', status: 'waiting', pendingCount: 2 },
     sessions: [
       { id: 'ses_a', title: '<b>A</b>', status: 'waiting', pendingCount: 2, directory: '/repo/a' },
       { id: 'ses_b', title: 'B', status: 'busy', pendingCount: 0, directory: '/repo/b' },
@@ -205,62 +157,32 @@ test('formatStatus shows work counts and escapes busy session titles', () => {
     ],
     now: 1000,
   });
-  assert.match(card.text, /1 busy · 1 waiting/);
+  assert.match(card.text, /Current session/);
   assert.match(card.text, /&lt;b&gt;A&lt;\/b&gt;/);
-  assert.ok(card.text.indexOf('&lt;b&gt;A') < card.text.indexOf('<b>B</b>'));
+  assert.match(card.text, /1 busy · 1 waiting/);
+  assert.match(card.text, /<b>B<\/b>/);
   assert.doesNotMatch(card.text, /<b>C<\/b>/);
 });
 
-test('formatSessions numbers busy sessions and keeps readable IDs', () => {
-  const card = formatSessions({
-    sessions: [{ id: 'ses_1234567890', title: 'Title', status: 'busy', directory: '/repo/x', updatedAt: 0 }],
-    now: 1000,
-  });
-  assert.match(card.text, /1\./);
-  assert.match(card.text, /ses_1234567890/);
+test('formatStatus explains how to choose when nothing is selected', () => {
+  const card = formatStatus({ selection: null });
+  assert.match(card.text, /Current session.*none/);
+  assert.match(card.text, /\/menu/);
 });
 
-test('formatSessions shows crew work, queued tasks and one lead line', () => {
-  const card = formatSessions({
-    lead: { id: 'ses_lead', title: 'Lead project', status: 'busy' },
-    sessions: [
-      { id: 'ses_lead', title: 'Lead project', status: 'busy', updatedAt: 900 },
-      { id: 'ses_other', title: 'Other project', status: 'busy', updatedAt: 800 },
-      { id: 'ses_idle', title: 'Idle project', status: 'idle', updatedAt: 700 },
-    ],
-    crew: {
-      workers: [
-        { id: 'w1', name: 'Forge', profession: 'Extension developer', status: 'busy' },
-        { id: 'w2', name: 'Voice', profession: 'STT engineer', status: 'idle', lastTask: { title: 'STT test', at: 500 } },
-      ],
-      tasks: [
-        { id: 't1', workerId: 'w1', title: 'Telegram: work view', status: 'running', startedAt: 900 },
-        { id: 't2', workerId: 'w1', title: 'CC Now: stale questions', status: 'queued', queuedAt: 950 },
-      ],
-    },
-    now: 1000,
-  });
-  assert.match(card.text, /Crew<\/b> · 2 workers · 1 busy · 1 idle/);
-  assert.match(card.text, /Forge/);
-  assert.match(card.text, /▶ <b>Telegram: work view<\/b>/);
-  assert.match(card.text, /⏳ <b>CC Now: stale questions<\/b> · queued/);
-  assert.match(card.text, /last: STT test/);
-  assert.match(card.text, /Other project/);
-  assert.doesNotMatch(card.text, /Idle project/);
-  assert.equal((card.text.match(/Lead project/g) ?? []).length, 1);
+test('formatNoSelection points at the menu', () => {
+  const card = formatNoSelection();
+  assert.match(card.text, /No session selected/);
+  assert.match(card.text, /\/menu/);
 });
 
-test('formatStatus explains when Chamber Control is absent', () => {
-  const card = formatStatus({
-    sessions: [{ id: 'ses_busy', title: 'Busy project', status: 'waiting', updatedAt: 900 }],
-    crew: null,
-    now: 1000,
-  });
-  assert.match(card.text, /Crew unavailable/);
-  assert.match(card.text, /Chamber Control is not answering/);
-  assert.match(card.text, /Busy project/);
-  assert.match(card.text, /Lead: <i>none/);
+test('formatSelectionRemoved says how to choose another session', () => {
+  const card = formatSelectionRemoved({ title: 'Gone', sessionId: 'ses_gone', reason: 'archived' });
+  assert.match(card.text, /archived/);
+  assert.match(card.text, /\/menu/);
+  assert.match(card.plain, /Gone/);
 });
+
 
 test('formatNewSession shows the id and project and escapes them', () => {
   const card = formatNewSession({ sessionId: 'ses_<1>', directory: '/repo/My & Co' });
@@ -289,26 +211,6 @@ test('outgoing turn and new-session messages have no continue footer', () => {
   assert.doesNotMatch(created.plain, /continue the session/);
 });
 
-test('formatDigest reports counts and pending answers', () => {
-  const card = formatDigest({
-    sessions: [
-      { id: 'ses_a', title: 'A', status: 'waiting' },
-      { id: 'ses_b', title: 'B', status: 'busy' },
-    ],
-    pending: { questions: 1, permissions: 2 },
-    recentEvents: [
-      { type: 'turn-finished', sessionId: 'ses_a', sessionTitle: 'A', at: 900, delivery: 'sent' },
-      { type: 'turn-failed', sessionId: 'ses_b', sessionTitle: 'B', at: 950, delivery: 'failed' },
-    ],
-    since: 0,
-    now: 1000,
-  });
-  assert.match(card.text, /1 busy/);
-  assert.match(card.text, /1 question/);
-  assert.match(card.text, /2 permissions/);
-  assert.match(card.text, /not delivered/);
-});
-
 test('formatStartHelp explains the vestigial API token field', () => {
   const card = formatStartHelp({ configured: false, botUsername: null });
   assert.match(card.plain, /Bot token/);
@@ -319,19 +221,12 @@ test('all formatters stay under Telegram\'s message limit', () => {
   const sessions = Array.from({ length: 40 }, (_, i) => ({
     id: `ses_${i}`, title: 'T'.repeat(200), status: 'busy', pendingCount: 2, directory: '/repo/x', updatedAt: 0,
   }));
-  const crew = {
-    workers: Array.from({ length: 40 }, (_, i) => ({
-      id: `w_${i}`, name: `Worker ${i}`, profession: 'P'.repeat(120), status: 'busy', lastTask: { title: 'L'.repeat(200), at: 1 },
-    })),
-    tasks: Array.from({ length: 40 }, (_, i) => ({
-      id: `t_${i}`, workerId: `w_${i}`, title: 'Q'.repeat(200), status: i % 2 ? 'running' : 'queued', startedAt: 1, queuedAt: 1,
-    })),
-  };
   const cards = [
     formatHelp(),
     formatTestMessage({ now: 0 }),
-    formatStatus({ sessions, crew, now: 1000 }),
-    formatSessions({ sessions, crew, now: 1000 }),
+    formatStatus({ sessions, now: 1000 }),
+    formatNoSelection(),
+    formatSelectionRemoved({ sessionId: 'ses_x', reason: 'deleted' }),
   ];
   for (const card of cards) {
     assert.ok(card.text.length <= 4096, `message too long: ${card.text.length}`);

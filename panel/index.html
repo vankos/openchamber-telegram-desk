@@ -21,13 +21,16 @@
             <p id="subtitle">Connecting to the local service…</p>
           </div>
         </div>
-        <span id="service-pill" class="pill neutral">starting</span>
+        <span id="service-pill" class="pill neutral" role="status">starting</span>
       </header>
 
       <section id="setup-card" class="card callout hidden" aria-live="polite">
         <h2 id="setup-title">Finish setup</h2>
         <p id="setup-body"></p>
-        <p class="muted small">The bot token is stored by OpenChamber as a secret setting. This panel never receives it.</p>
+        <p id="setup-note" class="muted small">The bot token is stored by OpenChamber as a secret setting. This panel never receives it.</p>
+        <div id="setup-actions" class="actions hidden">
+          <button id="retry-button" class="btn" type="button">Retry</button>
+        </div>
       </section>
 
       <section class="card">
@@ -36,28 +39,38 @@
           <button id="test-button" class="btn" type="button">Send test message</button>
         </div>
         <dl class="facts">
-          <div><dt>Service</dt><dd id="fact-service">—</dd></div>
-          <div><dt>Bot</dt><dd id="fact-bot">—</dd></div>
           <div><dt>Last poll</dt><dd id="fact-poll">—</dd></div>
-          <div><dt>OpenCode access</dt><dd id="fact-opencode">—</dd></div>
           <div><dt>Pending answers</dt><dd id="fact-pending">—</dd></div>
-          <div><dt>Outbox</dt><dd id="fact-outbox">—</dd></div>
         </dl>
+        <p id="test-hint" class="muted small"></p>
         <p id="test-result" class="result hidden" aria-live="polite"></p>
-        <p id="last-error" class="result error hidden"></p>
+        <p id="last-error" class="result error hidden" aria-live="polite"></p>
+        <details class="details">
+          <summary>Service details</summary>
+          <dl class="facts">
+            <div><dt>Service</dt><dd id="fact-service">—</dd></div>
+            <div><dt>Settings</dt><dd id="fact-settings">—</dd></div>
+            <div><dt>Session control</dt><dd id="fact-opencode">—</dd></div>
+            <div><dt>Queued messages</dt><dd id="fact-outbox">—</dd></div>
+          </dl>
+          <p class="muted small">The bot token stays in OpenChamber. The service listens on 127.0.0.1 only.</p>
+        </details>
       </section>
 
-      <section class="card">
+      <section id="pairing-card" class="card requires-snapshot hidden">
         <div class="card-head">
           <h2>Pairing</h2>
           <button id="pair-button" class="btn" type="button">Create pairing code</button>
         </div>
+        <p id="pair-action-hint" class="muted small hidden"></p>
         <div id="pair-code-box" class="pair-box hidden">
           <div class="pair-code-row">
             <code id="pair-code">—</code>
             <span id="pair-expiry" class="muted small"></span>
           </div>
-          <p class="small">Send <code>/start <span id="pair-code-inline">CODE</span></code> to the bot in a private chat. The code works once and expires in 10 minutes.</p>
+          <p id="pair-send" class="small">Send <code>/start <span id="pair-code-inline">CODE</span></code> to the bot in a private chat. The code works once and expires in 10 minutes.</p>
+          <p id="pair-expired" class="small hidden">This code has expired. Create a new code.</p>
+          <p id="pair-replace" class="muted small hidden">Creating a new code invalidates the current one.</p>
         </div>
         <div class="allowlist-head">
           <h3>Allowed chats</h3>
@@ -65,84 +78,83 @@
         </div>
         <ul id="allowlist" class="chips"></ul>
         <p id="primary-chat" class="muted small"></p>
+        <p class="muted small">Paired chats can be removed here. Chats from settings are managed in Settings → Integrations.</p>
         <p id="pair-result" class="result hidden" aria-live="polite"></p>
       </section>
 
-      <section class="card">
+      <section id="selection-card" class="card requires-snapshot hidden">
         <div class="card-head">
-          <h2>Telegram lead</h2>
-          <span id="lead-state" class="muted small">no lead</span>
+          <h2>Current session</h2>
+          <span id="selection-state" class="muted small">no session</span>
         </div>
-        <p id="lead-current" class="muted small">No lead is set. Events from every session follow the notification mode.</p>
-        <label class="field">
-          <span>Session</span>
-          <select id="lead-session" class="input">
-            <option value="">Loading sessions…</option>
-          </select>
-        </label>
-        <p id="lead-sessions-status" class="result hidden" aria-live="polite"></p>
-        <button id="lead-retry-button" class="btn hidden" type="button">Retry sessions</button>
-        <div class="lead-actions">
-          <button id="lead-set-button" class="btn primary" type="button">Use as Telegram lead</button>
-          <button id="lead-clear-button" class="btn" type="button">Clear lead</button>
-        </div>
-        <p class="muted small">With a lead, only that session's questions, permissions and turn notices reach Telegram. Commands and replies target it, and /new is blocked.</p>
-        <p id="lead-result" class="result hidden" aria-live="polite"></p>
+        <p id="selection-current" class="muted small">No session is selected. Send /menu to the bot to choose a project and a session.</p>
+        <dl class="facts">
+          <div><dt>Project</dt><dd id="selection-project">—</dd></div>
+          <div><dt>Session</dt><dd id="selection-session">—</dd></div>
+          <div><dt>Chat</dt><dd id="selection-chat">—</dd></div>
+        </dl>
+        <details class="details">
+          <summary>How routing works</summary>
+          <p class="muted small">Before a session is selected, event cards go to the event chat. After /menu, they go to the chat that selected the session. Commands work from every allowed chat.</p>
+        </details>
       </section>
 
-      <section class="card">
+      <section id="notify-card" class="card requires-snapshot hidden">
         <div class="card-head">
           <h2>Turn notifications</h2>
         </div>
-        <label class="field">
-          <span>Mode</span>
+        <div class="field-block">
+          <label class="field-label" for="notify-mode">Mode</label>
           <select id="notify-mode" class="input">
             <option value="all">All sessions</option>
             <option value="active">Only active sessions</option>
             <option value="off">Off</option>
           </select>
-        </label>
-        <p class="muted small" id="notify-hint">Active means a session asked a question, requested permission, or was messaged from Telegram in the last 24 hours.</p>
+        </div>
+        <p id="notify-hint" class="muted small"></p>
+        <div id="notify-actions" class="actions hidden">
+          <button id="notify-reset" class="btn link" type="button">Use the integration setting</button>
+        </div>
         <p id="notify-result" class="result hidden" aria-live="polite"></p>
-        <div class="crew-notify-block">
-          <label class="field">
-            <input id="crew-notify-toggle" type="checkbox" />
-            <span>Wake lead on Crew task completion</span>
-          </label>
-          <p class="muted small" id="crew-notify-hint">When a Crew task finishes, send one prompt to the Telegram lead so it can tell you in its own words. Crew keeps the full report.</p>
-          <p id="crew-notify-result" class="result hidden" aria-live="polite"></p>
-        </div>
       </section>
 
-      <section class="card">
-        <div class="card-head">
-          <h2>Voice / STT</h2>
-          <button id="voice-refresh-button" class="btn" type="button">Refresh</button>
+      <details id="voice-card" class="card details-card requires-snapshot hidden">
+        <summary class="details-summary">
+          <span class="details-title">Voice notes</span>
+          <span id="voice-summary" class="muted small">Checking…</span>
+        </summary>
+        <div class="details-body">
+          <div class="details-actions">
+            <button id="voice-refresh-button" class="btn link" type="button">Refresh</button>
+          </div>
+          <dl class="facts">
+            <div><dt>GigaAM sidecar</dt><dd id="voice-sidecar">—</dd></div>
+            <div><dt>Source</dt><dd id="voice-source">—</dd></div>
+            <div><dt>Route</dt><dd id="voice-target">—</dd></div>
+            <div><dt>Model</dt><dd id="voice-model">—</dd></div>
+          </dl>
+          <div class="field-block">
+            <label class="field-label" for="voice-sidecar-url">GigaAM sidecar URL</label>
+            <div class="field-row">
+              <input id="voice-sidecar-url" class="input" type="url" placeholder="http://127.0.0.1:8077" autocomplete="off" spellcheck="false" aria-label="GigaAM sidecar URL" aria-describedby="voice-config-hint" />
+              <div class="field-actions">
+                <button id="voice-save-button" class="btn" type="button">Save</button>
+                <button id="voice-clear-button" class="btn" type="button">Clear</button>
+              </div>
+            </div>
+          </div>
+          <p id="voice-config-hint" class="muted small"></p>
+          <p id="voice-config-result" class="result hidden" aria-live="polite"></p>
+          <div class="voice-block">
+            <h3>Last transcript</h3>
+            <p id="voice-last-meta" class="muted small">No voice note transcribed since the service started.</p>
+            <p id="voice-last-text" class="voice-text hidden"></p>
+          </div>
+          <p id="voice-result" class="result hidden" aria-live="polite"></p>
         </div>
-        <dl class="facts">
-          <div><dt>Sidecar</dt><dd id="voice-sidecar">—</dd></div>
-          <div><dt>Sidecar source</dt><dd id="voice-source">—</dd></div>
-          <div><dt>Sidecar model</dt><dd id="voice-sidecar-model">—</dd></div>
-          <div><dt>Active target</dt><dd id="voice-target">—</dd></div>
-          <div><dt>Active model</dt><dd id="voice-model">—</dd></div>
-        </dl>
-        <div id="voice-config" class="field voice-config">
-          <span>Sidecar URL</span>
-          <input id="voice-sidecar-url" class="input" type="url" placeholder="http://127.0.0.1:8077" autocomplete="off" spellcheck="false" />
-          <button id="voice-save-button" class="btn" type="button">Save</button>
-          <button id="voice-clear-button" class="btn" type="button" title="Clear the saved URL and use VOICE_STT_URL or the default">Clear</button>
-        </div>
-        <p id="voice-config-hint" class="muted small"></p>
-        <p id="voice-config-result" class="result hidden" aria-live="polite"></p>
-        <div class="voice-block">
-          <h3>Last transcript</h3>
-          <p id="voice-last-meta" class="muted small">No voice note transcribed since the service started.</p>
-          <p id="voice-last-text" class="voice-text hidden"></p>
-        </div>
-        <p id="voice-result" class="result hidden" aria-live="polite"></p>
-      </section>
+      </details>
 
-      <section class="card">
+      <section id="events-card" class="card requires-snapshot hidden">
         <div class="card-head">
           <h2>Recent events</h2>
           <span id="event-count" class="muted small"></span>
@@ -151,12 +163,16 @@
           <li class="muted">No events yet.</li>
         </ul>
       </section>
-
-      <footer class="foot">
-        <span id="version">Telegram Desk</span>
-        <span>Token stays in OpenChamber. The service listens on 127.0.0.1 only.</span>
-      </footer>
     </main>
+
+    <dialog id="remove-dialog" class="dialog" aria-labelledby="remove-dialog-title">
+      <h2 id="remove-dialog-title">Remove chat?</h2>
+      <p>Chat <code id="remove-chat-id"></code> <span id="remove-dialog-text">will stop receiving questions and permissions. Pair it again with a new code if needed.</span></p>
+      <div class="dialog-actions">
+        <button id="remove-cancel" class="btn" type="button">Cancel</button>
+        <button id="remove-confirm" class="btn danger" type="button">Remove chat</button>
+      </div>
+    </dialog>
     <script src="./main.js"></script>
   </body>
 </html>

@@ -23,13 +23,29 @@ const normalizeSession = (item) => {
   const id = item.id ?? item.sessionID ?? item.sessionId;
   if (typeof id !== 'string' || !id) return null;
   const time = item.time && typeof item.time === 'object' ? item.time : {};
+  const location = item.location && typeof item.location === 'object' ? item.location : {};
   return {
     id,
     title: typeof item.title === 'string' ? item.title : (typeof item.name === 'string' ? item.name : null),
     parentId: item.parentID ?? item.parentId ?? null,
-    directory: item.directory ?? item.path ?? null,
+    projectId: item.projectID ?? item.projectId ?? location.project?.id ?? null,
+    directory: item.directory ?? item.path ?? location.directory ?? location.project?.directory ?? null,
     updatedAt: firstNumber(time.updated, time.created, item.updatedAt, item.createdAt),
     archived: Boolean(time.archived ?? item.archivedAt),
+  };
+};
+
+const normalizeProject = (item) => {
+  if (!item || typeof item !== 'object') return null;
+  const id = item.id ?? item.projectID ?? item.projectId;
+  if (typeof id !== 'string' || !id) return null;
+  const directory = item.canonical ?? item.directory ?? item.worktree ?? item.path ?? null;
+  const time = item.time && typeof item.time === 'object' ? item.time : {};
+  return {
+    id,
+    name: typeof item.name === 'string' && item.name.trim() ? item.name.trim() : null,
+    directory: typeof directory === 'string' && directory.trim() ? directory : null,
+    updatedAt: firstNumber(time.active, time.updated, item.updatedAt, item.createdAt),
   };
 };
 
@@ -47,14 +63,17 @@ const normalizeMessage = (item) => {
   };
 };
 
-const extractSessionArray = (body) => {
+const extractArray = (body, keys = ['data', 'sessions', 'items', 'result', 'active']) => {
   if (Array.isArray(body)) return body;
   if (!body || typeof body !== 'object') return [];
-  for (const key of ['data', 'sessions', 'items', 'result', 'active']) {
+  for (const key of keys) {
     if (Array.isArray(body[key])) return body[key];
   }
   return [];
 };
+
+const extractSessionArray = (body) => extractArray(body);
+const extractProjectArray = (body) => extractArray(body, ['data', 'projects', 'items', 'result']);
 
 const createOpenCodeClient = ({
   baseUrl,
@@ -92,8 +111,9 @@ const createOpenCodeClient = ({
     return body;
   };
 
-  const readAllSessions = async () => {
-    const body = await request('/api/session');
+  const readAllSessions = async (limit = 200) => {
+    const query = Number.isFinite(limit) && limit > 0 ? `?limit=${Math.trunc(limit)}` : '';
+    const body = await request(`/api/session${query}`);
     return extractSessionArray(body)
       .map(normalizeSession)
       .filter(Boolean)
@@ -103,10 +123,19 @@ const createOpenCodeClient = ({
   return {
     available,
     // Public list: active sessions only, newest first, capped as before.
-    async listSessions() {
-      return (await readAllSessions())
+    async listSessions({ limit = 200 } = {}) {
+      return (await readAllSessions(limit))
         .filter((session) => !session.archived)
-        .slice(0, 100);
+        .slice(0, Math.max(1, Math.min(500, Number(limit) || 200)));
+    },
+    // Registered projects from OpenCode's own project store. This is a listed
+    // read of the approved `opencode` role, so it needs no new approval.
+    async listProjects() {
+      const body = await request('/api/project');
+      return extractProjectArray(body)
+        .map(normalizeProject)
+        .filter(Boolean)
+        .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0) || String(a.name ?? a.id).localeCompare(String(b.name ?? b.id)));
     },
     // Internal read for startup validation: ask the API for archived sessions
     // explicitly, so a known id can be confirmed archived even though the public
@@ -125,8 +154,8 @@ const createOpenCodeClient = ({
       const values = extractSessionArray(body);
       return new Set(values.map((item) => (typeof item === 'string' ? item : item?.id)).filter(Boolean));
     },
-    // Read newest messages for turn-origin classification. Keep this short:
-    // the host waits only 10 s for a session-event handler.
+    // Read newest messages for turn-origin classification. Keep this short: the
+    // host waits only 10 s for a session-event handler.
     async messages(sessionId, { limit = 40, timeout = 4_000 } = {}) {
       if (typeof sessionId !== 'string' || !sessionId) return [];
       const body = await request(
@@ -145,6 +174,9 @@ module.exports = {
   OpenCodeError,
   createOpenCodeClient,
   normalizeMessage,
+  normalizeProject,
   normalizeSession,
+  extractArray,
   extractSessionArray,
+  extractProjectArray,
 };

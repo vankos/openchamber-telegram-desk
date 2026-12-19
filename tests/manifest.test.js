@@ -22,7 +22,7 @@ test('the packaged manifest parses', () => {
   assert.ok(manifest.contributes.sessionEvents.events.includes('session-deleted'));
   assert.ok(manifest.contributes.sessionEvents.events.includes('session-archived'));
   assert.equal(manifest.contributes.integration.settings.find((field) => field.id === 'bot-token').secret, true);
-  assert.equal(manifest.contributes.integration.settings.find((field) => field.id === 'media-token').secret, true);
+  assert.equal(manifest.contributes.integration.settings.some((field) => field.id === 'media-token'), false);
 });
 
 test('all files the host checks at install exist', () => {
@@ -31,15 +31,45 @@ test('all files the host checks at install exist', () => {
   }
   const html = readFileSync(path.join(root, 'panel/index.html'), 'utf8');
   assert.match(html, /src="\.\/main\.js"/);
-  assert.match(html, /id="lead-session"/);
-  assert.match(html, /Use as Telegram lead/);
-  assert.match(html, /id="lead-clear-button"/);
-  assert.match(html, /id="lead-sessions-status"/);
-  assert.match(html, /id="lead-retry-button"/);
-  assert.match(html, /id="crew-notify-toggle"/);
-  assert.match(html, /Wake lead on Crew task completion/);
+  assert.match(html, /id="selection-state"/);
+  assert.match(html, /id="selection-session"/);
+  assert.match(html, /id="selection-project"/);
+  assert.doesNotMatch(html, /lead-session/);
+  assert.doesNotMatch(html, /crew-notify-toggle/);
   const panel = readFileSync(path.join(root, 'panel/main.js'), 'utf8');
   assert.ok(!/^\s*(import|export)\s/m.test(panel), 'panel bundle must be a classic IIFE');
-  assert.match(panel, /\/lead/);
-  assert.match(panel, /\/crew-notify/);
+  assert.doesNotMatch(panel, /\/lead/);
+  assert.doesNotMatch(panel, /\/crew-notify/);
+});
+
+test('the panel keeps the host theme and accessible controls', () => {
+  const html = readFileSync(path.join(root, 'panel/index.html'), 'utf8');
+  const css = readFileSync(path.join(root, 'panel/style.css'), 'utf8');
+  const source = readFileSync(path.join(root, 'panel/src/main.mjs'), 'utf8');
+
+  assert.match(html, /for="voice-sidecar-url"/);
+  assert.match(html, /aria-label="GigaAM sidecar URL"/);
+  assert.match(html, /id="remove-dialog"/);
+  assert.match(html, /id="retry-button"/);
+  assert.match(html, /id="notify-reset"/);
+  assert.match(html, /id="voice-card" class="card details-card/);
+
+  // The SDK exposes --surface-* and --oc-*; --background/--card/... alone would
+  // keep the light fallbacks in a dark app.
+  for (const [token, alias] of [
+    ['--td-bg', '--surface-background'],
+    ['--td-fg', '--surface-foreground'],
+    ['--td-card', '--surface-elevated'],
+    ['--td-border', '--interactive-border'],
+    ['--td-muted', '--surface-muted'],
+    ['--td-muted-fg', '--surface-muted-foreground'],
+    ['--td-success-text', '--success-text'],
+    ['--td-warning-text', '--warning-text'],
+    ['--td-error-text', '--error-text'],
+  ]) {
+    assert.ok(css.includes(`${token}: var(${alias}`), `${token} must prefer ${alias}`);
+  }
+
+  assert.doesNotMatch(source, /✅|❌|❓|🔐|🟡|🆕/u);
+  assert.match(source, /aria-label', `Remove chat/);
 });

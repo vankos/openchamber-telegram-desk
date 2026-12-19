@@ -152,35 +152,59 @@ test('menu refs and prompts survive a reload and expire on prune', async () => {
   assert.equal(reloaded.getMenuPrompt(100, 7), null);
 });
 
-test('the lead session, its title and setAt survive a reload', async () => {
+test('the selected session survives a reload and keeps its project', async () => {
   let now = 1_000;
   const { dir, store } = await makeStore(() => now);
-  store.setLeadSession({ sessionId: 'ses_lead', title: 'Lead session' });
-  assert.deepEqual(store.leadSession(), {
-    sessionId: 'ses_lead',
-    title: 'Lead session',
-    setAt: 1_000,
-    paused: false,
+  store.setSelection({
+    sessionId: 'ses_selected',
+    title: 'Selected session',
+    projectId: 'prj_1',
+    projectName: 'Telegram Desk',
+    directory: 'C:\\repo',
+    chatId: 100,
   });
+  assert.deepEqual(store.selection(), {
+    sessionId: 'ses_selected',
+    title: 'Selected session',
+    projectId: 'prj_1',
+    projectName: 'Telegram Desk',
+    directory: 'C:\\repo',
+    chatId: 100,
+    setAt: 1_000,
+  });
+  store.setLastProject({ id: 'prj_1', name: 'Telegram Desk', directory: 'C:\\repo' });
   await store.flush();
 
   now = 5_000;
   const reloaded = new Store({ dir, clock: () => now });
   await reloaded.load();
-  assert.deepEqual(reloaded.leadSession(), {
-    sessionId: 'ses_lead',
-    title: 'Lead session',
-    setAt: 1_000,
-    paused: false,
-  });
-  reloaded.setLeadTitle('Renamed lead');
-  assert.equal(reloaded.leadSession().title, 'Renamed lead');
-  reloaded.clearLeadSession({ paused: true });
-  assert.deepEqual(reloaded.leadSession(), { sessionId: null, title: null, setAt: null, paused: true });
-  await reloaded.flush();
+  assert.equal(reloaded.selection().sessionId, 'ses_selected');
+  assert.equal(reloaded.selection().projectName, 'Telegram Desk');
+  assert.equal(reloaded.lastProject().id, 'prj_1');
+  reloaded.setSelectionTitle('Renamed session');
+  assert.equal(reloaded.selection().title, 'Renamed session');
+  reloaded.clearSelection();
+  assert.equal(reloaded.selection(), null);
+});
 
-  const paused = new Store({ dir, clock: () => now });
-  await paused.load();
-  assert.equal(paused.state.leadSessionId, null);
-  assert.equal(paused.state.leadPaused, true);
+test('a legacy lead becomes the initial selection on load', async () => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'telegram-desk-store-lead-'));
+  try {
+    await fs.writeFile(path.join(dir, 'state.json'), JSON.stringify({
+      version: 1,
+      leadSessionId: 'ses_old_lead',
+      leadSessionTitle: 'Old lead',
+      leadSetAt: 700,
+      leadPaused: true,
+    }));
+    const store = new Store({ dir, clock: () => 1_000 });
+    await store.load();
+    assert.equal(store.selection().sessionId, 'ses_old_lead');
+    assert.equal(store.selection().title, 'Old lead');
+    assert.equal(store.selection().setAt, 700);
+    assert.equal('leadSessionId' in store.state, false);
+    assert.equal('leadPaused' in store.state, false);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
 });
